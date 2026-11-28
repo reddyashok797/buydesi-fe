@@ -3,6 +3,7 @@ import { Outlet } from 'react-router-dom';
 import { DashboardLayout, DashboardContent } from '@/layouts/dashboard';
 import { buildNavData } from '@/layouts/dashboard/nav-data';
 import { useAuth } from '@/lib/auth';
+import { useWorkCounts } from '@/features/dashboard/work-counts';
 
 /**
  * Material (Minimal UI) dashboard shell. Wraps every authenticated route with
@@ -11,7 +12,10 @@ import { useAuth } from '@/lib/auth';
  */
 export const MuiAppShell = () => {
   const { user, supportSession } = useAuth();
-  const navData = buildNavData(user?.role, Boolean(supportSession));
+  // Badge counts for the menu. Failure is silent by design — a number beside
+  // "Orders" is not worth breaking the shell over.
+  const { data: counts } = useWorkCounts(Boolean(user));
+  const navData = buildNavData(user?.role, Boolean(supportSession), counts);
 
   return (
     <DashboardLayout data={{ nav: navData }}>

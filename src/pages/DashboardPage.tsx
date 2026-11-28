@@ -26,6 +26,7 @@ import { SupportAdminDashboard } from '@/features/support-admin/SupportAdminDash
 import { AnalyticsWidget } from '@/features/dashboard/AnalyticsWidget';
 import { NeedsAttentionCard, type AttentionItem } from '@/features/dashboard/NeedsAttentionCard';
 import { RecentActivityCard } from '@/features/dashboard/RecentActivityCard';
+import { FinanceBreakdownCard } from '@/features/dashboard/FinanceBreakdownCard';
 import { useDashboardOverview, type DashboardPeriod } from '@/features/dashboard/api';
 
 // ----------------------------------------------------------------------
@@ -198,7 +199,10 @@ function AdminOverview() {
 
           <Grid xs={12} sm={6} md={4}>
           <AnalyticsWidget
-              title={`Revenue ${periodLabel(period)}`}
+              // "Revenue" was the gross value of orders placed, which counts
+              // escrowed money, the delivery fee and the sellers' own takings.
+              // The breakdown below says what BuyDesi actually earned.
+              title={`Order value ${periodLabel(period)}`}
               total={n(o?.orders.revenueInr)}
               // Money is shown in full: "₹1.2L" hides the figure people check.
               displayTotal={loading ? undefined : formatInr(o?.orders.revenueInr ?? 0)}
@@ -235,6 +239,14 @@ function AdminOverview() {
               color="secondary"
               icon={<Iconify width={48} icon="solar:lock-password-bold-duotone" />}
               onClick={() => navigate('/admin/orders?escrowStatus=HELD')}
+            />
+          </Grid>
+
+          <Grid xs={12}>
+            <FinanceBreakdownCard
+              finance={o?.finance}
+              periodLabel={periodLabel(period)}
+              loading={loading}
             />
           </Grid>
 

@@ -23,6 +23,8 @@ import Step from '@mui/material/Step';
 import StepLabel from '@mui/material/StepLabel';
 import TextField from '@mui/material/TextField';
 import { CategoryPicker } from '@/components/pickers/CategoryPicker';
+import { Iconify } from '@/components/iconify';
+import { SellerAgreementDialog } from './SellerAgreementDialog';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -187,6 +189,7 @@ export const SellerOnboardingPage = () => {
   });
   const [uploadingSlot, setUploadingSlot] = useState<KycDocType | 'logo' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [agreementOpen, setAgreementOpen] = useState(false);
 
   // Persist to localStorage on every change so a refresh doesn't lose progress.
   useEffect(() => {
@@ -885,6 +888,19 @@ export const SellerOnboardingPage = () => {
             {step === 6 && (
               <>
                 <Typography variant="h6">Seller agreement & verification</Typography>
+                {/* The document itself, so "I have read" can be true. Without
+                    this the step asked for agreement to something the page
+                    never showed. */}
+                <div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setAgreementOpen(true)}
+                  >
+                    <Iconify icon="solar:document-text-bold" />
+                    Read the Seller Agreement
+                  </Button>
+                </div>
                 <div className="space-y-2">
                   {[
                     ['agAcceptedPolicies', 'I have read and agree to the Buy Desi Seller Agreement and all applicable policies.'],
@@ -958,6 +974,13 @@ export const SellerOnboardingPage = () => {
           </CardContent>
         </Card>
       )}
+
+      <SellerAgreementDialog
+        open={agreementOpen}
+        onClose={() => setAgreementOpen(false)}
+        onAccept={() => set('agAcceptedPolicies', true as never)}
+        alreadyAccepted={form.agAcceptedPolicies}
+      />
     </Stack>
   );
 };

@@ -39,6 +39,16 @@ export const validatePincode = (value: string): string | null => {
   return null;
 };
 
-/** Normalises a mobile input to bare 10 digits (drops +91 / 91 / 0 prefixes). */
-export const normalizeMobile = (value: string): string =>
-  value.trim().replace(/^(?:\+?91|0)/, '');
+/**
+ * Normalises a mobile input to bare 10 digits (drops a +91 / 91 / 0 prefix).
+ *
+ * The prefix comes off by length rather than by a leading "91": plenty of real
+ * Indian mobiles start with 91 themselves, and trimming those blindly turns a
+ * valid number into an eight-digit one.
+ */
+export const normalizeMobile = (value: string): string => {
+  const digits = value.trim().replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+};

@@ -11,6 +11,18 @@ export interface DashboardOverview {
   products: { pendingReview: number };
   buyers: number;
   orders: { total: number; placed: number; cancelled: number; revenueInr: number };
+  /**
+   * The money, separated out. `orders.revenueInr` is the gross value of orders
+   * placed — it counts escrowed money, the delivery fee and the sellers' own
+   * takings, so it is not what BuyDesi earned.
+   */
+  finance: {
+    orderValueInr: number;
+    revenueOnHoldInr: number;
+    sellerSettlementsInr: number;
+    commissionRevenueInr: number;
+    refundedInr: number;
+  };
   payouts: { pending: number; paid: number };
   support: { open: number; escalated: number };
   grievances: number;

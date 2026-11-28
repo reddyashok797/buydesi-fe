@@ -21,6 +21,7 @@ import LoadingButton from '@mui/lab/LoadingButton';
 import { AuthSplitLayout } from '@/layouts/auth-split';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
+import { validateMobile } from '@/lib/validation';
 import { ApiError, UserRole } from '@/types/api';
 
 const LANG_OPTIONS = [
@@ -73,8 +74,13 @@ export const SellerRegisterPage = () => {
       setError('Name is required (min 2 characters).');
       return;
     }
-    if (!/^\+?[1-9]\d{7,14}$/.test(mobile.trim())) {
-      setError('Enter a valid mobile number (e.g. +91XXXXXXXXXX).');
+    // The same rule the rest of the admin forms apply, and the same one the API
+    // applies: ten digits starting 6-9. The check here used to take anything
+    // from eight to fifteen digits, so a short number passed the form and came
+    // back as a 422 from the server.
+    const mobileError = validateMobile(mobile, true);
+    if (mobileError) {
+      setError(mobileError);
       return;
     }
     if (!/^\d{6}$/.test(pincode.trim())) {
