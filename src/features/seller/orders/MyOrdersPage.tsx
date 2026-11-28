@@ -147,7 +147,7 @@ export const MyOrdersPage = () => {
                         <TableCell>
                           <Box sx={{ fontWeight: 600 }}>{o.shippingAddress.name}</Box>
                           <Box sx={{ color: 'text.secondary', typography: 'caption' }}>
-                            {o.shippingAddress.phone} · {o.shippingAddress.city}
+                            {o.shippingAddress.city}
                           </Box>
                         </TableCell>
                         <TableCell>

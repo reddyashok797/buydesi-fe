@@ -18,7 +18,8 @@ export type PricingTier = 'standard' | 'organic' | 'premium';
 
 export interface ShippingAddressSnapshot {
   name: string;
-  phone: string;
+  /** Null for a seller — they get the address, never the buyer's number. */
+  phone: string | null;
   line1: string;
   line2?: string;
   city: string;

@@ -338,7 +338,7 @@ export const OrderDetailPage = () => {
                       .join(', ')}
                   </Typography>
                   <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                    {order.shippingAddress.phone}
+                    {order.shippingAddress.phone ?? '—'}
                   </Typography>
                 </Stack>
 

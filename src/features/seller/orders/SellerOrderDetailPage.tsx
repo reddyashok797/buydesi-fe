@@ -229,7 +229,7 @@ export const SellerOrderDetailPage = () => {
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
           <p className="font-medium">
-            {order.shippingAddress.name} · {order.shippingAddress.phone}
+            {order.shippingAddress.name}
           </p>
           <p>
             {order.shippingAddress.line1}
