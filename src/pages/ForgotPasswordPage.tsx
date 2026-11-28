@@ -59,7 +59,9 @@ export const ForgotPasswordPage = () => {
     setError(null);
     try {
       await api.post(
-        '/auth/otp/request',
+        // The route is `/auth/otp/send`; `/auth/otp/request` never existed, so
+        // every reset attempt died on "Route not found".
+        '/auth/otp/send',
         { channel: channelFor(id), identifier: id, purpose: 'password_reset' },
         { skipAuth: true },
       );
