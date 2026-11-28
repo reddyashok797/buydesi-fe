@@ -1,4 +1,4 @@
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { AlertCircle, Hourglass, ShieldOff } from 'lucide-react';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useAuth } from '@/lib/auth';
@@ -55,9 +55,13 @@ export const SellerGate = () => {
           title="Admin requested more information"
           body={
             profile.reviewNotes
-              ? `"${profile.reviewNotes}" — head to onboarding to resubmit.`
-              : 'Open the onboarding page to see what is needed and resubmit.'
+              ? `"${profile.reviewNotes}"`
+              : 'An admin needs more from you before your account can go live.'
           }
+          // There was no way to get back to the form: onboarding is not in the
+          // seller's menu once a profile exists, so the banner asked for a
+          // resubmission and offered no route to one.
+          action={{ to: '/seller/onboarding', label: 'Edit and resubmit' }}
         />
       )}
       {profile.status === 'REJECTED' && (
@@ -66,6 +70,7 @@ export const SellerGate = () => {
           icon={ShieldOff}
           title="Account rejected"
           body={profile.reviewNotes ?? 'Contact support if you think this is wrong.'}
+          action={{ to: '/seller/onboarding', label: 'Review and resubmit' }}
         />
       )}
       <Outlet />
@@ -78,9 +83,11 @@ interface BannerProps {
   icon: React.ComponentType<{ className?: string }>;
   title: string;
   body: string;
+  /** An actual way to do the thing the banner is asking for. */
+  action?: { to: string; label: string };
 }
 
-const Banner = ({ variant, icon: Icon, title, body }: BannerProps) => {
+const Banner = ({ variant, icon: Icon, title, body, action }: BannerProps) => {
   const cls =
     variant === 'destructive'
       ? 'border-destructive/40 bg-destructive/5 text-destructive'
@@ -91,6 +98,14 @@ const Banner = ({ variant, icon: Icon, title, body }: BannerProps) => {
       <div>
         <p className="font-medium">{title}</p>
         <p className="mt-0.5 whitespace-pre-wrap">{body}</p>
+        {action && (
+          <Link
+            to={action.to}
+            className="mt-2 inline-flex items-center rounded-md border border-current px-2.5 py-1 text-xs font-semibold hover:opacity-80"
+          >
+            {action.label}
+          </Link>
+        )}
       </div>
     </div>
   );

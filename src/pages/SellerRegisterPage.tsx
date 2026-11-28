@@ -81,11 +81,10 @@ export const SellerRegisterPage = () => {
       setError('Pincode must be 6 digits.');
       return;
     }
-    if (!email.trim()) {
-      setError('Email is required.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    // Optional: plenty of sellers have a phone and no email. The mobile above
+    // is required, so there is always a way to reach them. Still checked when
+    // one is given — a typo is worse than a blank.
+    if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setError('Enter a valid email address.');
       return;
     }
@@ -102,7 +101,7 @@ export const SellerRegisterPage = () => {
           role: UserRole.SELLER,
           name: name.trim(),
           mobile: mobile.trim(),
-          email: email.trim().toLowerCase(),
+          ...(email.trim() ? { email: email.trim().toLowerCase() } : {}),
           password,
           pincode: pincode.trim(),
           preferredLanguage,
@@ -245,11 +244,11 @@ export const SellerRegisterPage = () => {
             <TextField
               fullWidth
               type="email"
-              label="Email"
+              label="Email (optional)"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               autoComplete="email"
-              required
+              helperText="We will use your mobile if you would rather not give one"
               InputLabelProps={{ shrink: true }}
             />
             <TextField
