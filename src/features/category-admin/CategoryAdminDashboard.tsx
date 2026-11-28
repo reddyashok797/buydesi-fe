@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -22,6 +23,8 @@ import { AnalyticsWidget } from '@/features/dashboard/AnalyticsWidget';
 import { NeedsAttentionCard, type AttentionItem } from '@/features/dashboard/NeedsAttentionCard';
 
 import type { SafeCategory } from '@/features/categories/types';
+import { api } from '@/lib/api';
+import type { SafeUser } from '@/types/api';
 
 // ----------------------------------------------------------------------
 
@@ -30,13 +33,21 @@ const PAGE_SIZE = 200;
 export const CategoryAdminDashboard = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const myCategoryId = user?.category;
+  // The live set, read fresh rather than taken from the sign-in token: a
+  // category admin can hold several, and a reassignment used to leave the old
+  // name on this dashboard until they next signed in.
+  const me = useQuery({
+    queryKey: ['users', 'me'],
+    queryFn: () => api.get<SafeUser & { categories?: string[] }>('/users/me'),
+  });
+  const myCategoryIds = me.data?.categories ?? (user?.category ? [user.category] : []);
+  const myCategoryId = myCategoryIds[0];
 
-  // Build my category branch (own + descendants).
+  // Every branch I hold (each one plus its descendants), not just the first.
   const cats = useCategoriesList();
   const myBranch = useMemo<SafeCategory[]>(() => {
     const list = cats.data ?? [];
-    if (!myCategoryId) return [];
+    if (myCategoryIds.length === 0) return [];
     const byParent = new Map<string | null, SafeCategory[]>();
     for (const c of list) {
       const arr = byParent.get(c.parentId) ?? [];
@@ -44,17 +55,24 @@ export const CategoryAdminDashboard = () => {
       byParent.set(c.parentId, arr);
     }
     const out: SafeCategory[] = [];
-    const queue = [myCategoryId];
+    const seen = new Set<string>();
+    const queue = [...myCategoryIds];
     while (queue.length) {
       const id = queue.shift()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
       const self = list.find((c) => c.id === id);
       if (self) out.push(self);
-      const children = byParent.get(id) ?? [];
-      for (const child of children) queue.push(child.id);
+      for (const child of byParent.get(id) ?? []) queue.push(child.id);
     }
     return out;
-  }, [cats.data, myCategoryId]);
+  }, [cats.data, myCategoryIds]);
   const myCategory = myBranch[0];
+  /** What to call this dashboard's scope: one category, or several. */
+  const myCategoryLabel =
+    myCategoryIds.length > 1
+      ? `${myCategoryIds.length} categories`
+      : (myCategory?.name ?? 'your category');
 
   // A wide slice of products in my category — the backend already scopes a
   // category admin to their own branch; `category=` pins it tighter.
@@ -201,7 +219,7 @@ export const CategoryAdminDashboard = () => {
     <>
       <PageHeader
         title={`Hi, ${user?.name.split(' ')[0] ?? 'Admin'} 👋`}
-        description="Your catalogue at a glance — approve what is waiting, and keep listings clean."
+        description={`Your catalogue at a glance (${myCategoryLabel}) — approve what is waiting, and keep listings clean.`}
         action={
           <Button
             variant="outlined"
@@ -264,9 +282,9 @@ export const CategoryAdminDashboard = () => {
               <CardHeader
                 title="Your branch"
                 subheader={
-                  myBranch.length === 1
+                  myBranch.length === myCategoryIds.length
                     ? 'No sub-categories yet — create them from the Categories page.'
-                    : `${myBranch.length - 1} sub-categories under ${myCategory.name}.`
+                    : `${myBranch.length - myCategoryIds.length} sub-categories under ${myCategoryLabel}.`
                 }
               />
               <CardContent>

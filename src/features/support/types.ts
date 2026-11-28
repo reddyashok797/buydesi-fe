@@ -14,6 +14,13 @@ export type SupportRaiserRole = 'BUYER' | 'SELLER';
 
 export type SupportStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'ESCALATED' | 'CLOSED';
 
+/**
+ * What the queue can be filtered to. `unresolved` is not a status a ticket
+ * holds — it is Open and In progress together, which is the set the dashboard's
+ * "Open tickets" card counts.
+ */
+export type SupportStatusFilter = SupportStatus | 'unresolved';
+
 export type SupportEscalationLevel = 'support' | 'cluster' | 'super';
 
 export type SupportResolutionAction = 'refund' | 'replacement' | 'rejected' | 'other';
@@ -92,7 +99,7 @@ export interface TicketDetailResponse {
 export type TicketsSort = 'newest' | 'oldest' | 'due_soon' | 'status_asc' | 'status_desc';
 
 export interface TicketsListQuery {
-  status?: SupportStatus;
+  status?: SupportStatusFilter;
   category?: SupportCategory;
   escalationLevel?: SupportEscalationLevel;
   clusterId?: string;

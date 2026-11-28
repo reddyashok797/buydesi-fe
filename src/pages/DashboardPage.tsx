@@ -111,7 +111,7 @@ function AdminOverview() {
       icon: 'solar:chat-round-dots-bold',
       label: 'Open tickets',
       count: o?.support.open,
-      onClick: () => navigate('/admin/support?status=OPEN'),
+      onClick: () => navigate('/admin/support?status=unresolved'),
     },
     {
       key: 'escrow',
@@ -214,7 +214,7 @@ function AdminOverview() {
               total={n(o?.support.open)}
               color="error"
               icon={<Iconify width={48} icon="solar:headphones-round-bold-duotone" />}
-              onClick={() => navigate('/admin/support?status=OPEN')}
+              onClick={() => navigate('/admin/support?status=unresolved')}
             />
           </Grid>
 

@@ -36,12 +36,27 @@ import { useTicketsList } from './api';
 import { TicketTableRow } from './ticket-table-row';
 import { TicketTableToolbar, type TicketFilters } from './ticket-table-toolbar';
 import { TicketTableFiltersResult } from './ticket-table-filters-result';
-import type { SupportStatus, TicketsListQuery, TicketsSort } from './types';
+import type { SupportStatusFilter, TicketsListQuery, TicketsSort } from './types';
 
 // ----------------------------------------------------------------------
 
-const STATUS_OPTIONS: Array<{ value: '' | SupportStatus; label: string }> = [
+/**
+ * The number beside a tab. `unresolved` has no count of its own — it is the two
+ * it stands for added together, so the tab matches the list it opens.
+ */
+const tabCount = (
+  counts: Partial<Record<string, number>>,
+  value: '' | SupportStatusFilter,
+): number =>
+  value === 'unresolved'
+    ? (counts.OPEN ?? 0) + (counts.IN_PROGRESS ?? 0)
+    : (counts[value || 'all'] ?? 0);
+
+const STATUS_OPTIONS: Array<{ value: '' | SupportStatusFilter; label: string }> = [
   { value: '', label: 'All' },
+  // The dashboard's "Open tickets" lands here, so its number and this list are
+  // the same set — they used to differ by whatever had been picked up.
+  { value: 'unresolved', label: 'Unresolved' },
   { value: 'OPEN', label: 'Open' },
   { value: 'IN_PROGRESS', label: 'In progress' },
   { value: 'ESCALATED', label: 'Escalated' },
@@ -94,7 +109,7 @@ export const TicketsListPage = () => {
 
   const table = useTable({ defaultRowsPerPage: DEFAULT_LIMIT });
 
-  const status = (searchParams.get('status') as SupportStatus | null) ?? '';
+  const status = (searchParams.get('status') as SupportStatusFilter | null) ?? '';
   const filters: TicketFilters = {
     q: searchParams.get('q') ?? '',
     category: (searchParams.get('category') as TicketFilters['category'] | null) ?? '',
@@ -242,7 +257,7 @@ export const TicketsListPage = () => {
                     'default'
                   }
                 >
-                  {counts ? (counts[tab.value || 'all'] ?? 0) : '-'}
+                  {counts ? (tabCount(counts, tab.value) ?? 0) : '-'}
                 </Label>
               }
             />
