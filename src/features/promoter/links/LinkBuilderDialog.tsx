@@ -190,6 +190,9 @@ export function LinkBuilderDialog({ open, onClose }: Props) {
 
           {targetType === 'product' && (
             <ProductPicker
+              // The public catalogue: a promoter may not read the back-office
+              // list, and can only usefully link to something a shopper can buy.
+              source="public"
               label="Product"
               required
               value={targetId}

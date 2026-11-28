@@ -49,8 +49,51 @@ const fetchProductsList = async (q: ProductsListQuery): Promise<ProductsListResu
   };
 };
 
-export const useProductsList = (q: ProductsListQuery) =>
-  useQuery({ queryKey: productKeys.list(q), queryFn: () => fetchProductsList(q) });
+export const useProductsList = (q: ProductsListQuery & { enabled?: boolean }) => {
+  const { enabled = true, ...query } = q;
+  return useQuery({
+    queryKey: productKeys.list(query),
+    queryFn: () => fetchProductsList(query),
+    enabled,
+  });
+};
+
+/**
+ * The public catalogue — live products, as a shopper sees them.
+ *
+ * Separate from {@link useProductsList} because that one reads
+ * `/products/admin/all`, which is gated to oversight roles. A promoter is not
+ * one, so their product picker came back empty and showed "No options". They
+ * only ever need to link to something a shopper can actually buy, which is
+ * exactly what this returns.
+ */
+export const usePublicProductsList = (q: {
+  q?: string;
+  page: number;
+  limit: number;
+  enabled?: boolean;
+}) => {
+  const { enabled = true, ...query } = q;
+  return useQuery({
+    queryKey: ['products', 'public', query],
+    enabled,
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      if (query.q) params.set('q', query.q);
+      params.set('page', String(query.page));
+      params.set('limit', String(query.limit));
+      const { data, meta } = await fetchEnvelope<SafeProduct[]>(`/products?${params.toString()}`);
+      return {
+        items: data,
+        meta: (meta as ProductsListMeta | undefined) ?? {
+          total: data.length,
+          page: query.page,
+          limit: query.limit,
+        },
+      };
+    },
+  });
+};
 
 export const useProduct = (id: string | undefined) =>
   useQuery({
