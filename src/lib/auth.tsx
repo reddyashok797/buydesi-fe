@@ -95,11 +95,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     setUser(next);
   }, []);
 
-  const applyUser = useCallback((next: SafeUser) => {
-    tokenStore.setUser(next);
-    setUser(next);
-  }, []);
-
   const logout = useCallback(async () => {
     const refreshToken = tokenStore.refresh;
     // Best-effort server-side invalidation; never block the UI on it.
