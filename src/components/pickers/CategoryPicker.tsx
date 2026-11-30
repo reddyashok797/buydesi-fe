@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useCategoriesList } from '@/features/categories/api';
 import type { SafeCategory } from '@/features/categories/types';
 import { AutocompleteField } from './AutocompleteField';
@@ -34,10 +34,8 @@ type CategoryPickerProps = (SingleProps | MultiProps) & {
 };
 
 export const CategoryPicker = (props: CategoryPickerProps) => {
-  const [search, setSearch] = useState('');
   const { data, isLoading } = useCategoriesList({
     status: props.activeOnly === false ? undefined : 'active',
-    q: search || undefined,
   });
 
   const options = useMemo<PickerOption[]>(() => {
@@ -60,6 +58,7 @@ export const CategoryPicker = (props: CategoryPickerProps) => {
     return (
       <AutocompleteField
         multi
+        filterLocal
         options={options}
         values={props.values}
         onChange={props.onChange}
@@ -70,13 +69,14 @@ export const CategoryPicker = (props: CategoryPickerProps) => {
         error={props.error}
         helperText={props.helperText}
         placeholder={props.placeholder ?? 'Pick one or more categories…'}
-        onSearch={setSearch}
+        searchPlaceholder="Search categories…"
       />
     );
   }
 
   return (
     <AutocompleteField
+      filterLocal
       options={options}
       value={props.value}
       onChange={props.onChange}
@@ -87,7 +87,7 @@ export const CategoryPicker = (props: CategoryPickerProps) => {
       error={props.error}
       helperText={props.helperText}
       placeholder={props.placeholder ?? 'Pick a category…'}
-      onSearch={setSearch}
+      searchPlaceholder="Search categories…"
     />
   );
 };
