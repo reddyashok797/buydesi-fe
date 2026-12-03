@@ -99,7 +99,10 @@ export const useUpdateCategory = () => {
   return useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: UpdateCategoryInput }) =>
       api.put<SafeCategory>(`/categories/${id}`, patch),
-    onSuccess: () => qc.invalidateQueries({ queryKey: categoryKeys.all }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: categoryKeys.all });
+      qc.invalidateQueries({ queryKey: ['users', 'me'] });
+    },
   });
 };
 
