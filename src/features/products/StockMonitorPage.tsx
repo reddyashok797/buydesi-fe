@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import Box from '@mui/material/Box';
@@ -38,7 +38,7 @@ import {
 
 import { useCategoriesList } from '@/features/categories/api';
 import { AnalyticsWidget } from '@/features/dashboard/AnalyticsWidget';
-import { ScopedAdminBanner } from '@/features/scoped-admin/ScopedAdminBanner';
+import { ScopedAdminBanner, useAdminScope } from '@/features/scoped-admin/ScopedAdminBanner';
 
 import { useBatchRestockAlert, useProductsList, useSendRestockAlert } from './api';
 import { StockTableRow } from './stock-table-row';
@@ -162,6 +162,14 @@ export const StockMonitorPage = () => {
   const outCount = useProductsList({ ...scope, stockState: 'out' });
 
   const { data: categories } = useCategoriesList();
+  const { isCategoryAdmin, branchCategoryIds, isScopeLoading } = useAdminScope();
+
+  useEffect(() => {
+    if (!isCategoryAdmin || isScopeLoading || !filters.category) return;
+    if (!branchCategoryIds.includes(filters.category)) {
+      setParams({ category: null });
+    }
+  }, [isCategoryAdmin, isScopeLoading, filters.category, branchCategoryIds, setParams]);
   const categoryName = useMemo(
     () => new Map((categories ?? []).map((c) => [c.id, c.name])),
     [categories],
@@ -313,6 +321,7 @@ export const StockMonitorPage = () => {
         <StockTableToolbar
           filters={filters}
           canScopeCluster={canScopeCluster}
+          allowedCategoryIds={isCategoryAdmin ? branchCategoryIds : undefined}
           onFilters={(patch) =>
             setParams(
               Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, (v as string) || null])),

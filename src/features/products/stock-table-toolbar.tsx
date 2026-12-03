@@ -18,6 +18,8 @@ type Props = {
   filters: StockFilters;
   /** Cluster admins are already pinned to theirs, so the picker is hidden. */
   canScopeCluster: boolean;
+  /** For Category Admins, restrict the category filter dropdown to their assigned branch. */
+  allowedCategoryIds?: string[];
   onFilters: (patch: Partial<StockFilters>) => void;
 };
 
@@ -25,7 +27,7 @@ type Props = {
  * Who and what to look at: a seller, a category, a cluster. All three narrow
  * the query server-side, and the tabs above narrow it again by stock level.
  */
-export function StockTableToolbar({ filters, canScopeCluster, onFilters }: Props) {
+export function StockTableToolbar({ filters, canScopeCluster, allowedCategoryIds, onFilters }: Props) {
   return (
     <Stack
       spacing={2}
@@ -49,6 +51,7 @@ export function StockTableToolbar({ filters, canScopeCluster, onFilters }: Props
           value={filters.category || null}
           onChange={(id) => onFilters({ category: id ?? '' })}
           placeholder="Any category"
+          allowedCategoryIds={allowedCategoryIds}
         />
       </Box>
 

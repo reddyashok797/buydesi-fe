@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -39,7 +39,7 @@ import {
   useSellerRegister,
   useStorefrontAssetUploadUrl,
 } from '@/features/seller/profile/api';
-import type { KycDocType } from '@/features/sellers/types';
+import type { KycDocStatus, KycDocType, SafeSellerProfile } from '@/features/sellers/types';
 
 // ─── Step / option constants ────────────────────────────────────────────────
 
@@ -153,37 +153,98 @@ const emptyForm = (): WizardForm => ({
   legalName: '',
 });
 
+const DOC_STATUS_BADGE: Record<KycDocStatus, { label: string; variant: 'success' | 'warning' | 'destructive' }> = {
+  approved: { label: 'Approved', variant: 'success' },
+  pending: { label: 'Pending review', variant: 'warning' },
+  rejected: { label: 'Needs update', variant: 'destructive' },
+};
+
+const filenameFromKey = (key: string): string => key.split('/').pop() || 'Previously uploaded';
+
+const formFromProfile = (profile: SafeSellerProfile, fallbackLegalName?: string): WizardForm => {
+  const docKeys: Partial<Record<KycDocType, string>> = {};
+  const docNames: Partial<Record<KycDocType, string>> = {};
+  for (const doc of profile.kycDocuments ?? []) {
+    docKeys[doc.type] = doc.s3Key;
+    docNames[doc.type] = filenameFromKey(doc.s3Key);
+  }
+
+  const rawLegal = (fallbackLegalName || profile.farmName || '').replace(/[^A-Za-z\s.'-]/g, '').trim();
+
+  return {
+    ...emptyForm(),
+    farmName: profile.farmName ?? '',
+    businessType: profile.businessType ?? '',
+    gstNumber: profile.gstNumber ?? '',
+    line1: profile.address?.line1 ?? '',
+    line2: profile.address?.line2 ?? '',
+    city: profile.address?.city ?? '',
+    state: profile.address?.state ?? '',
+    pincode: profile.pincode ?? profile.address?.pincode ?? '',
+    categoryIds: profile.categoryIds ?? [],
+    ownsBrand:
+      profile.businessProfile?.ownsBrand === true
+        ? 'yes'
+        : profile.businessProfile?.ownsBrand === false
+          ? 'no'
+          : '',
+    expectedMonthlyListings: profile.businessProfile?.expectedMonthlyListings ?? '',
+    averagePriceInr:
+      profile.businessProfile?.averagePriceInr != null
+        ? String(profile.businessProfile.averagePriceInr)
+        : '',
+    fulfillmentPreference: profile.businessProfile?.fulfillmentPreference ?? '',
+    docKeys,
+    docNames,
+    displayName: profile.storefront?.displayName ?? profile.farmName ?? '',
+    storeLanguage: profile.storefront?.language || 'English',
+    supportEmail: profile.storefront?.supportEmail ?? '',
+    description: profile.storefront?.description ?? '',
+    logoKey: profile.storefront?.profilePhoto ?? '',
+    logoName: profile.storefront?.profilePhoto
+      ? filenameFromKey(profile.storefront.profilePhoto)
+      : '',
+    returnsPincode: profile.storefront?.returnsAddress?.pincode ?? '',
+    returnsLine: profile.storefront?.returnsAddress?.line ?? '',
+    agAcceptedPolicies: true,
+    agAuthorized: true,
+    agDataConsent: true,
+    agBackgroundCheck: true,
+    agFeeTerms: true,
+    legalName: rawLegal,
+  };
+};
+
 export const SellerOnboardingPage = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { data: profile } = useSellerMe();
+  const { data: profile, isLoading: profileLoading } = useSellerMe();
   const register = useSellerRegister();
   const kycUrl = useKycUploadUrl();
   const logoUrl = useStorefrontAssetUploadUrl();
 
   const isResubmit = profile?.status === 'INFO_REQUESTED' || profile?.status === 'REJECTED';
+  const hasSavedBank = Boolean(profile?.hasBankDetails);
   const storageKey = `buydesi.seller-onboarding.${user?.id ?? 'anon'}`;
 
+  const hadSavedDraftRef = useRef<boolean>(false);
+  const hydratedProfileIdRef = useRef<string | null>(null);
+
   const [step, setStep] = useState(0);
+  const [editingBank, setEditingBank] = useState(false);
   const [form, setForm] = useState<WizardForm>(() => {
     try {
       const raw = localStorage.getItem(`buydesi.seller-onboarding.${user?.id ?? 'anon'}`);
-      if (raw) return { ...emptyForm(), ...(JSON.parse(raw) as Partial<WizardForm>) };
+      if (raw) {
+        hadSavedDraftRef.current = true;
+        return { ...emptyForm(), ...(JSON.parse(raw) as Partial<WizardForm>) };
+      }
     } catch {
       /* ignore corrupt cache */
     }
-    // Prefill from an existing profile (resubmission).
     if (profile) {
-      return {
-        ...emptyForm(),
-        farmName: profile.farmName ?? '',
-        line1: profile.address.line1 ?? '',
-        line2: profile.address.line2 ?? '',
-        city: profile.address.city ?? '',
-        state: profile.address.state ?? '',
-        pincode: profile.pincode ?? '',
-        categoryIds: profile.categoryIds ?? [],
-      };
+      hydratedProfileIdRef.current = profile.id;
+      return formFromProfile(profile, user?.name);
     }
     return emptyForm();
   });
@@ -191,14 +252,25 @@ export const SellerOnboardingPage = () => {
   const [error, setError] = useState<string | null>(null);
   const [agreementOpen, setAgreementOpen] = useState(false);
 
-  // Persist to localStorage on every change so a refresh doesn't lose progress.
+  // Hydrate once when `profile` finishes loading (e.g. on direct navigation to
+  // /seller/onboarding for resubmission when no local draft exists).
   useEffect(() => {
+    if (!profile || hadSavedDraftRef.current) return;
+    if (hydratedProfileIdRef.current === profile.id) return;
+    hydratedProfileIdRef.current = profile.id;
+    setForm(formFromProfile(profile, user?.name));
+  }, [profile, user?.name]);
+
+  // Persist to localStorage on changes once profile hydration has settled so we
+  // don't overwrite storage with an empty initial form before `profile` loads.
+  useEffect(() => {
+    if (profileLoading && !hadSavedDraftRef.current) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify(form));
     } catch {
       /* storage full / disabled — non-fatal */
     }
-  }, [form, storageKey]);
+  }, [form, storageKey, profileLoading]);
 
   const set = <K extends keyof WizardForm>(key: K, value: WizardForm[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -216,11 +288,15 @@ export const SellerOnboardingPage = () => {
         ext: f.name.split('.').pop(),
       });
       const key = await uploadToPresignedUrl(presigned, f);
-      setForm((prev) => ({
-        ...prev,
-        docKeys: { ...prev.docKeys, [slot]: key },
-        docNames: { ...prev.docNames, [slot]: f.name },
-      }));
+      setForm((prev) => {
+        const nextKeys = { ...prev.docKeys, [slot]: key };
+        const nextNames = { ...prev.docNames, [slot]: f.name };
+        if (slot === 'aadhaar') {
+          delete nextKeys.passport;
+          delete nextNames.passport;
+        }
+        return { ...prev, docKeys: nextKeys, docNames: nextNames };
+      });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : (err as Error).message);
     } finally {
@@ -253,6 +329,16 @@ export const SellerOnboardingPage = () => {
   // ─── Per-step validation ───
   const stepValid = useMemo(() => {
     const pinOk = (p: string) => /^\d{6}$/.test(p);
+    const hasAadhaarOrPassport = Boolean(form.docKeys.aadhaar || form.docKeys.passport);
+    const bankOk =
+      (hasSavedBank && !editingBank) ||
+      (form.accountHolderName.trim().length >= 2 &&
+        /^\d{9,18}$/.test(form.accountNumber) &&
+        form.accountNumber === form.reAccountNumber &&
+        /^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.ifsc.toUpperCase()) &&
+        form.bankName.trim().length >= 2 &&
+        !!form.accountType);
+
     return [
       true, // Account (read-only)
       form.farmName.trim().length >= 2 &&
@@ -261,13 +347,8 @@ export const SellerOnboardingPage = () => {
       !!form.state &&
       pinOk(form.pincode), // Business
       form.categoryIds.length > 0, // Products
-      Boolean(form.docKeys.pan && form.docKeys.aadhaar && form.docKeys.bank_proof), // Documents
-      form.accountHolderName.trim().length >= 2 &&
-      /^\d{9,18}$/.test(form.accountNumber) &&
-      form.accountNumber === form.reAccountNumber &&
-      /^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.ifsc.toUpperCase()) &&
-      form.bankName.trim().length >= 2 &&
-      !!form.accountType, // Banking
+      Boolean(form.docKeys.pan && hasAadhaarOrPassport && form.docKeys.bank_proof), // Documents
+      bankOk, // Banking
       form.displayName.trim().length >= 2, // Store
       form.agAcceptedPolicies &&
       form.agAuthorized &&
@@ -276,10 +357,11 @@ export const SellerOnboardingPage = () => {
       form.agFeeTerms &&
       form.legalName.trim().length >= 2, // Agreement
     ];
-  }, [form]);
+  }, [form, hasSavedBank, editingBank]);
 
   const submit = async () => {
     setError(null);
+    const shouldSendBank = !hasSavedBank || editingBank;
     try {
       await register.mutateAsync({
         farmName: form.farmName.trim(),
@@ -303,13 +385,15 @@ export const SellerOnboardingPage = () => {
           averagePriceInr: form.averagePriceInr ? Number(form.averagePriceInr) : undefined,
           fulfillmentPreference: (form.fulfillmentPreference || undefined) as never,
         },
-        bankDetails: {
-          accountNumber: form.accountNumber,
-          ifsc: form.ifsc.toUpperCase(),
-          accountHolderName: form.accountHolderName.trim(),
-          bankName: form.bankName.trim(),
-          accountType: form.accountType as 'current' | 'savings',
-        },
+        bankDetails: shouldSendBank
+          ? {
+              accountNumber: form.accountNumber,
+              ifsc: form.ifsc.toUpperCase(),
+              accountHolderName: form.accountHolderName.trim(),
+              bankName: form.bankName.trim(),
+              accountType: form.accountType as 'current' | 'savings',
+            }
+          : undefined,
         displayName: form.displayName.trim() || undefined,
         storeLanguage: form.storeLanguage || undefined,
         supportEmail: form.supportEmail.trim() || undefined,
@@ -428,14 +512,31 @@ export const SellerOnboardingPage = () => {
         </Typography>
       </div>
 
-      {/* Stepper */}
-      <Stepper activeStep={submitted ? STEPS.length : step} alternativeLabel sx={{ mb: 1 }}>
-        {STEPS.map((label) => (
-          <Step key={label}>
-            <StepLabel>{label}</StepLabel>
-          </Step>
-        ))}
+      {/* Stepper — allow jumping directly between steps when resubmitting or revisiting completed steps */}
+      <Stepper nonLinear={Boolean(isResubmit)} activeStep={submitted ? STEPS.length : step} alternativeLabel sx={{ mb: 1 }}>
+        {STEPS.map((label, idx) => {
+          const canJump =
+            !submitted &&
+            (isResubmit || idx <= step || stepValid.slice(0, idx).every(Boolean));
+          return (
+            <Step key={label} completed={submitted || (idx !== step && stepValid[idx])}>
+              <StepLabel
+                onClick={canJump ? () => setStep(idx) : undefined}
+                sx={canJump ? { cursor: 'pointer' } : undefined}
+              >
+                {label}
+              </StepLabel>
+            </Step>
+          );
+        })}
       </Stepper>
+
+      {isResubmit && !submitted && (
+        <Alert severity="info">
+          Your previously submitted details, uploaded documents, and verification statuses are
+          preserved below. Update only the fields or documents that need correction, then resubmit.
+        </Alert>
+      )}
 
       {submitted ? (
         <Card>
@@ -658,62 +759,93 @@ export const SellerOnboardingPage = () => {
                   bank proof are required.
                 </p>
                 <ul className="divide-y divide-border rounded-md border border-border">
-                  {DOC_SLOTS.map((slot) => (
-                    <li key={slot.type} className="flex items-center justify-between gap-3 px-3 py-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-sm font-medium">
-                          {slot.label}
-                          {slot.required ? (
-                            <span className="text-destructive">*</span>
-                          ) : (
-                            <Badge variant="muted">optional</Badge>
+                  {DOC_SLOTS.map((slot) => {
+                    const docKey =
+                      slot.type === 'aadhaar'
+                        ? (form.docKeys.aadhaar ?? form.docKeys.passport)
+                        : form.docKeys[slot.type];
+                    const docName =
+                      slot.type === 'aadhaar'
+                        ? (form.docNames.aadhaar ?? form.docNames.passport)
+                        : form.docNames[slot.type];
+                    const existingDoc = profile?.kycDocuments?.find(
+                      (d) =>
+                        d.type === slot.type ||
+                        (slot.type === 'aadhaar' && d.type === 'passport'),
+                    );
+                    const isUnchanged = Boolean(existingDoc && docKey === existingDoc.s3Key);
+                    const statusBadge = isUnchanged && existingDoc ? DOC_STATUS_BADGE[existingDoc.status] : null;
+
+                    return (
+                      <li key={slot.type} className="flex items-center justify-between gap-3 px-3 py-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                            {slot.label}
+                            {slot.required ? (
+                              <span className="text-destructive">*</span>
+                            ) : (
+                              <Badge variant="muted">optional</Badge>
+                            )}
+                            {statusBadge && (
+                              <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
+                            )}
+                            {docKey && existingDoc && !isUnchanged && (
+                              <Badge variant="info">Updated</Badge>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground">{slot.hint}</p>
+                          {isUnchanged && existingDoc?.notes && (
+                            <p className="mt-0.5 text-xs text-destructive">{existingDoc.notes}</p>
+                          )}
+                          {docKey && (
+                            <p className="mt-0.5 flex items-center gap-1 text-xs text-emerald-600">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {docName ?? 'Uploaded'}
+                            </p>
                           )}
                         </div>
-                        <p className="text-xs text-muted-foreground">{slot.hint}</p>
-                        {form.docKeys[slot.type] && (
-                          <p className="mt-0.5 flex items-center gap-1 text-xs text-emerald-600">
-                            <CheckCircle2 className="h-3 w-3" />
-                            {form.docNames[slot.type] ?? 'Uploaded'}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent">
-                          <FileUp className="h-4 w-4" />
-                          {uploadingSlot === slot.type
-                            ? 'Uploading…'
-                            : form.docKeys[slot.type]
-                              ? 'Replace'
-                              : 'Upload'}
-                          <input
-                            type="file"
-                            accept="image/*,application/pdf"
-                            className="hidden"
-                            disabled={uploadingSlot !== null}
-                            onChange={(e) => uploadDoc(slot.type, e)}
-                          />
-                        </label>
-                        {form.docKeys[slot.type] && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            title="Remove"
-                            onClick={() =>
-                              setForm((prev) => {
-                                const dk = { ...prev.docKeys };
-                                const dn = { ...prev.docNames };
-                                delete dk[slot.type];
-                                delete dn[slot.type];
-                                return { ...prev, docKeys: dk, docNames: dn };
-                              })
-                            }
-                          >
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
+                        <div className="flex items-center gap-1">
+                          <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent">
+                            <FileUp className="h-4 w-4" />
+                            {uploadingSlot === slot.type
+                              ? 'Uploading…'
+                              : docKey
+                                ? 'Replace'
+                                : 'Upload'}
+                            <input
+                              type="file"
+                              accept="image/*,application/pdf"
+                              className="hidden"
+                              disabled={uploadingSlot !== null}
+                              onChange={(e) => uploadDoc(slot.type, e)}
+                            />
+                          </label>
+                          {docKey && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Remove"
+                              onClick={() =>
+                                setForm((prev) => {
+                                  const dk = { ...prev.docKeys };
+                                  const dn = { ...prev.docNames };
+                                  delete dk[slot.type];
+                                  delete dn[slot.type];
+                                  if (slot.type === 'aadhaar') {
+                                    delete dk.passport;
+                                    delete dn.passport;
+                                  }
+                                  return { ...prev, docKeys: dk, docNames: dn };
+                                })
+                              }
+                            >
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </>
             )}
@@ -725,73 +857,112 @@ export const SellerOnboardingPage = () => {
                 <p className="text-sm text-muted-foreground">
                   Where should we deposit your earnings? The account should be in your business name.
                 </p>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <TextField
-                    fullWidth
-                    label="Account holder name"
-                    required
-                    value={form.accountHolderName}
-                    onChange={(e) => set('accountHolderName', e.target.value)}
-                    InputLabelProps={{ shrink: true }}
-                  />
-                  <TextField
-                    fullWidth
-                    label="Bank name"
-                    required
-                    value={form.bankName}
-                    onChange={(e) => set('bankName', e.target.value)}
-                    InputLabelProps={{ shrink: true }}
-                  />
-                  <TextField
-                    fullWidth
-                    label="Account number"
-                    required
-                    value={form.accountNumber}
-                    onChange={(e) => set('accountNumber', e.target.value)}
-                    InputLabelProps={{ shrink: true }}
-                    error={accountNumInvalid}
-                    helperText={accountNumInvalid ? 'Account number must be 9–18 digits.' : undefined}
-                  />
-                  <TextField
-                    fullWidth
-                    label="Re-enter account number"
-                    required
-                    value={form.reAccountNumber}
-                    onChange={(e) => set('reAccountNumber', e.target.value)}
-                    InputLabelProps={{ shrink: true }}
-                  />
-                  <TextField
-                    fullWidth
-                    label="IFSC code"
-                    required
-                    value={form.ifsc}
-                    onChange={(e) => set('ifsc', e.target.value.toUpperCase())}
-                    placeholder="ICIC0006515"
-                    InputLabelProps={{ shrink: true }}
-                    inputProps={{ maxLength: 11 }}
-                    error={ifscInvalid}
-                    helperText={
-                      ifscInvalid
-                        ? 'Invalid IFSC. Format: 4 letters + “0” + 6 characters (e.g. ICIC0006515).'
-                        : '11 characters — 4 bank letters, then 0, then the branch code.'
-                    }
-                  />
-                  <TextField
-                    select
-                    fullWidth
-                    label="Account type"
-                    required
-                    value={form.accountType}
-                    onChange={(e) => set('accountType', e.target.value)}
-                    InputLabelProps={{ shrink: true }}
-                  >
-                    <MenuItem value="">Select…</MenuItem>
-                    <MenuItem value="current">Current</MenuItem>
-                    <MenuItem value="savings">Savings</MenuItem>
-                  </TextField>
-                </div>
-                {form.accountNumber && form.reAccountNumber && form.accountNumber !== form.reAccountNumber && (
-                  <Alert severity="error">Account numbers don't match.</Alert>
+                {hasSavedBank && !editingBank ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-secondary/20 p-4 text-sm">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      <span>
+                        Bank account ending <b>•••• {profile?.bankAccountLast4 ?? '----'}</b> is saved
+                        on file and will be preserved.
+                      </span>
+                    </div>
+                    <Button variant="outline" size="sm" onClick={() => setEditingBank(true)}>
+                      Update bank details
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <TextField
+                        fullWidth
+                        label="Account holder name"
+                        required
+                        value={form.accountHolderName}
+                        onChange={(e) => set('accountHolderName', e.target.value)}
+                        InputLabelProps={{ shrink: true }}
+                      />
+                      <TextField
+                        fullWidth
+                        label="Bank name"
+                        required
+                        value={form.bankName}
+                        onChange={(e) => set('bankName', e.target.value)}
+                        InputLabelProps={{ shrink: true }}
+                      />
+                      <TextField
+                        fullWidth
+                        label="Account number"
+                        required
+                        value={form.accountNumber}
+                        onChange={(e) => set('accountNumber', e.target.value)}
+                        InputLabelProps={{ shrink: true }}
+                        error={accountNumInvalid}
+                        helperText={accountNumInvalid ? 'Account number must be 9–18 digits.' : undefined}
+                      />
+                      <TextField
+                        fullWidth
+                        label="Re-enter account number"
+                        required
+                        value={form.reAccountNumber}
+                        onChange={(e) => set('reAccountNumber', e.target.value)}
+                        InputLabelProps={{ shrink: true }}
+                      />
+                      <TextField
+                        fullWidth
+                        label="IFSC code"
+                        required
+                        value={form.ifsc}
+                        onChange={(e) => set('ifsc', e.target.value.toUpperCase())}
+                        placeholder="ICIC0006515"
+                        InputLabelProps={{ shrink: true }}
+                        inputProps={{ maxLength: 11 }}
+                        error={ifscInvalid}
+                        helperText={
+                          ifscInvalid
+                            ? 'Invalid IFSC. Format: 4 letters + “0” + 6 characters (e.g. ICIC0006515).'
+                            : '11 characters — 4 bank letters, then 0, then the branch code.'
+                        }
+                      />
+                      <TextField
+                        select
+                        fullWidth
+                        label="Account type"
+                        required
+                        value={form.accountType}
+                        onChange={(e) => set('accountType', e.target.value)}
+                        InputLabelProps={{ shrink: true }}
+                      >
+                        <MenuItem value="">Select…</MenuItem>
+                        <MenuItem value="current">Current</MenuItem>
+                        <MenuItem value="savings">Savings</MenuItem>
+                      </TextField>
+                    </div>
+                    {form.accountNumber && form.reAccountNumber && form.accountNumber !== form.reAccountNumber && (
+                      <Alert severity="error">Account numbers don't match.</Alert>
+                    )}
+                    {hasSavedBank && (
+                      <div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setEditingBank(false);
+                            setForm((prev) => ({
+                              ...prev,
+                              accountHolderName: '',
+                              bankName: '',
+                              accountNumber: '',
+                              reAccountNumber: '',
+                              ifsc: '',
+                              accountType: '',
+                            }));
+                          }}
+                        >
+                          Keep existing bank details (•••• {profile?.bankAccountLast4 ?? '----'})
+                        </Button>
+                      </div>
+                    )}
+                  </>
                 )}
               </>
             )}
@@ -888,6 +1059,12 @@ export const SellerOnboardingPage = () => {
             {step === 6 && (
               <>
                 <Typography variant="h6">Seller agreement & verification</Typography>
+                {isResubmit && (
+                  <Alert severity="info">
+                    Your previous Seller Agreement acceptance is retained. Review or update your
+                    signature below before resubmitting.
+                  </Alert>
+                )}
                 {/* The document itself, so "I have read" can be true. Without
                     this the step asked for agreement to something the page
                     never showed. */}
