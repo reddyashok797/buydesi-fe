@@ -8,16 +8,26 @@ import Tabs from '@mui/material/Tabs';
 import Grid from '@mui/material/Unstable_Grid2';
 import Stack from '@mui/material/Stack';
 import Alert from '@mui/material/Alert';
+import Button from '@mui/material/Button';
+import Dialog from '@mui/material/Dialog';
 import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
+import Typography from '@mui/material/Typography';
+import DialogTitle from '@mui/material/DialogTitle';
+import DialogActions from '@mui/material/DialogActions';
+import DialogContent from '@mui/material/DialogContent';
+import InputAdornment from '@mui/material/InputAdornment';
 import LoadingButton from '@mui/lab/LoadingButton';
 
 import { useTabs } from '@/hooks/use-tabs';
 
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+import { validateEmail, validateMobile } from '@/lib/validation';
 import { ApiError, type SafeUser } from '@/types/api';
 import { toast } from '@/components/snackbar';
 import { Iconify } from '@/components/iconify';
+import { PhoneInput } from '@/components/phone-input';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { LoadingScreen } from '@/components/loading-screen';
 
@@ -47,8 +57,33 @@ const LANG_OPTIONS = [
 
 // ----------------------------------------------------------------------
 
+type ContactChannel = 'email' | 'mobile';
+
+interface ContactChangePayload {
+  channel: ContactChannel;
+  email?: string;
+  mobile?: string;
+}
+
+const CHANNEL_META: Record<
+  ContactChannel,
+  { label: string; emptyHint: string; newLabel: string }
+> = {
+  email: {
+    label: 'Email address',
+    emptyHint: 'No email added yet. Add and verify an email address.',
+    newLabel: 'New email address',
+  },
+  mobile: {
+    label: 'Mobile number',
+    emptyHint: 'No mobile added yet. Add and verify a mobile number.',
+    newLabel: 'New mobile number',
+  },
+};
+
 export const ProfilePage = () => {
   const tabs = useTabs('general');
+  const { applyUser } = useAuth();
 
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ['users', 'me'], queryFn: () => api.get<SafeUser>('/users/me') });
@@ -57,13 +92,18 @@ export const ProfilePage = () => {
   const update = useMutation({
     mutationFn: (patch: { name?: string; preferredLanguage?: string; zone?: string }) =>
       api.put<SafeUser>('/users/me', patch),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['users', 'me'] }),
+    onSuccess: (updated) => {
+      qc.setQueryData(['users', 'me'], updated);
+      qc.invalidateQueries({ queryKey: ['users', 'me'] });
+      applyUser(updated);
+    },
   });
 
   const [name, setName] = useState('');
   const [language, setLanguage] = useState('en');
   const [zone, setZone] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [contactChannel, setContactChannel] = useState<ContactChannel | null>(null);
 
   useEffect(() => {
     if (!me.data) return;
@@ -131,23 +171,46 @@ export const ProfilePage = () => {
                   InputLabelProps={{ shrink: true }}
                 />
 
-                {/* Email and mobile are the sign-in identifiers — changing one
-                    is a support action, not a self-service edit. */}
-                <TextField
-                  disabled
-                  label="Email address"
-                  value={me.data.email ?? '—'}
-                  helperText="Contact support to change this"
-                  InputLabelProps={{ shrink: true }}
-                />
+                {(['email', 'mobile'] as const).map((channel) => {
+                  const currentValue = channel === 'email' ? me.data.email : me.data.mobile;
+                  const verifiedAt =
+                    channel === 'email' ? me.data.emailVerifiedAt : me.data.mobileVerifiedAt;
+                  const meta = CHANNEL_META[channel];
+                  const helperText = currentValue
+                    ? verifiedAt
+                      ? 'Verified'
+                      : 'Unverified'
+                    : meta.emptyHint;
 
-                <TextField
-                  disabled
-                  label="Mobile number"
-                  value={me.data.mobile ?? '—'}
-                  helperText="Contact support to change this"
-                  InputLabelProps={{ shrink: true }}
-                />
+                  return (
+                    <TextField
+                      key={channel}
+                      label={meta.label}
+                      value={currentValue ?? ''}
+                      placeholder="Not set"
+                      helperText={helperText}
+                      onClick={!currentValue ? () => setContactChannel(channel) : undefined}
+                      InputLabelProps={{ shrink: true }}
+                      InputProps={{
+                        readOnly: true,
+                        endAdornment: (
+                          <InputAdornment position="end">
+                            <Button
+                              size="small"
+                              variant="text"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setContactChannel(channel);
+                              }}
+                            >
+                              {currentValue ? 'Change' : 'Add'}
+                            </Button>
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+                  );
+                })}
 
                 <TextField
                   select
@@ -190,6 +253,169 @@ export const ProfilePage = () => {
       )}
 
       {tabs.value === 'security' && <AccountChangePassword />}
+
+      {contactChannel && (
+        <ContactChangeDialog
+          channel={contactChannel}
+          hasExisting={Boolean(contactChannel === 'email' ? me.data.email : me.data.mobile)}
+          onClose={() => setContactChannel(null)}
+          onSuccess={(updated) => {
+            qc.setQueryData(['users', 'me'], updated);
+            qc.invalidateQueries({ queryKey: ['users', 'me'] });
+            applyUser(updated);
+            setContactChannel(null);
+          }}
+        />
+      )}
     </>
   );
 };
+
+// ----------------------------------------------------------------------
+
+interface ContactChangeDialogProps {
+  channel: ContactChannel;
+  hasExisting: boolean;
+  onClose: () => void;
+  onSuccess: (user: SafeUser) => void;
+}
+
+/** Two-step OTP verification for adding or changing a sign-in email/mobile. */
+function ContactChangeDialog({
+  channel,
+  hasExisting,
+  onClose,
+  onSuccess,
+}: ContactChangeDialogProps) {
+  const [value, setValue] = useState('');
+  const [code, setCode] = useState('');
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const requestCode = useMutation({
+    mutationFn: (input: ContactChangePayload) =>
+      api.post<{ sentAt: string; expiresAt: string; cooldownSeconds: number }>(
+        '/users/me/contact/request-code',
+        input,
+      ),
+  });
+
+  const confirmChange = useMutation({
+    mutationFn: (input: ContactChangePayload & { code: string }) =>
+      api.put<SafeUser>('/users/me/contact', input),
+  });
+
+  const busy = requestCode.isPending || confirmChange.isPending;
+
+  const payload = (): ContactChangePayload =>
+    channel === 'email'
+      ? { channel: 'email', email: value.trim().toLowerCase() }
+      : { channel: 'mobile', mobile: value.trim() };
+
+  const sendCode = async () => {
+    setError(null);
+    const invalid =
+      channel === 'email' ? validateEmail(value, true) : validateMobile(value, true);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
+    try {
+      await requestCode.mutateAsync(payload());
+      setSent(true);
+      toast.success(`Verification code sent to ${value.trim()}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not send verification code.');
+    }
+  };
+
+  const confirm = async () => {
+    setError(null);
+    try {
+      const updated = await confirmChange.mutateAsync({ ...payload(), code: code.trim() });
+      toast.success(`${CHANNEL_META[channel].label} updated`);
+      onSuccess(updated);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not verify that code.');
+    }
+  };
+
+  return (
+    <Dialog open onClose={() => !busy && onClose()} fullWidth maxWidth="xs">
+      <DialogTitle>
+        {hasExisting ? 'Change' : 'Add'} {CHANNEL_META[channel].label.toLowerCase()}
+      </DialogTitle>
+      <DialogContent>
+        <Stack spacing={2} sx={{ pt: 1 }}>
+          <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+            {sent
+              ? `Enter the verification code sent to ${value.trim()}.`
+              : 'We will send a verification code to confirm this address before saving it.'}
+          </Typography>
+
+          {error && <Alert severity="error">{error}</Alert>}
+
+          {channel === 'email' ? (
+            <TextField
+              fullWidth
+              autoFocus
+              type="email"
+              label={CHANNEL_META.email.newLabel}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              disabled={sent || busy}
+              InputLabelProps={{ shrink: true }}
+            />
+          ) : (
+            <PhoneInput
+              fullWidth
+              country="IN"
+              label={CHANNEL_META.mobile.newLabel}
+              value={value}
+              onChange={(v) => setValue((v ?? '') as string)}
+              disabled={sent || busy}
+            />
+          )}
+
+          {sent && (
+            <TextField
+              fullWidth
+              autoFocus
+              label="Verification code"
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+              inputProps={{ inputMode: 'numeric', maxLength: 8 }}
+              disabled={busy}
+              InputLabelProps={{ shrink: true }}
+              helperText="Didn't receive it? Cancel and try again in a moment."
+            />
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button color="inherit" variant="outlined" onClick={onClose} disabled={busy}>
+          Cancel
+        </Button>
+        {sent ? (
+          <LoadingButton
+            variant="contained"
+            loading={confirmChange.isPending}
+            disabled={code.trim().length < 4}
+            onClick={confirm}
+          >
+            Verify &amp; save
+          </LoadingButton>
+        ) : (
+          <LoadingButton
+            variant="contained"
+            loading={requestCode.isPending}
+            disabled={!value.trim()}
+            onClick={sendCode}
+          >
+            Send code
+          </LoadingButton>
+        )}
+      </DialogActions>
+    </Dialog>
+  );
+}

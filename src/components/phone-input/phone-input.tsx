@@ -1,3 +1,4 @@
+import type { ChangeEvent, InputEvent as ReactInputEvent } from 'react';
 import type { TextFieldProps } from '@mui/material/TextField';
 import type { Value, Country } from 'react-phone-number-input/input';
 
@@ -15,6 +16,8 @@ import { getCountryCode } from './utils';
 import { CountryListPopover } from './list';
 
 import type { PhoneInputProps } from './types';
+
+const MAX_IN_DIGITS = 10;
 
 // ----------------------------------------------------------------------
 
@@ -115,6 +118,7 @@ export const PhoneInput = forwardRef<HTMLDivElement, PhoneInputProps>(
           hiddenLabel={!label}
           country={selectedCountry}
           inputComponent={CustomInput}
+          data-max-digits={selectedCountry === 'IN' ? MAX_IN_DIGITS : undefined}
           InputLabelProps={{ shrink: true }}
           placeholder={placeholder ?? 'Enter phone number'}
           InputProps={{
@@ -135,6 +139,77 @@ export const PhoneInput = forwardRef<HTMLDivElement, PhoneInputProps>(
 
 // ----------------------------------------------------------------------
 
-const CustomInput = forwardRef<HTMLInputElement, TextFieldProps>(({ ...props }, ref) => (
-  <TextField inputRef={ref} {...props} />
-));
+type CustomInputProps = TextFieldProps & {
+  'data-max-digits'?: number;
+};
+
+/**
+ * Wraps MUI TextField to enforce `data-max-digits` at the DOM input level.
+ *
+ * `react-phone-number-input/input` keeps its own internal `phoneDigits` state
+ * and only re-syncs from `value` when `value` changes, so ignoring extra
+ * digits in `onChange` alone leaves the extra digits visible in `<input>`.
+ */
+const CustomInput = forwardRef<HTMLInputElement, CustomInputProps>(
+  ({ 'data-max-digits': maxDigits, onChange, inputProps, ...props }, ref) => {
+    const existingOnBeforeInput = inputProps?.onBeforeInput;
+
+    const handleBeforeInput = useCallback(
+      (e: ReactInputEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        existingOnBeforeInput?.(e);
+        if (e.defaultPrevented || !maxDigits) return;
+
+        const input = e.currentTarget;
+        const native = e.nativeEvent as InputEvent | undefined;
+        // Let paste/autofill pass through to `handleChange` so oversized pastes
+        // (or numbers with a `+91` prefix) are clamped rather than dropped.
+        if (native?.inputType === 'insertFromPaste') return;
+
+        const data = e.data ?? native?.data ?? '';
+        const addedDigits = data.replace(/\D/g, '').length;
+        if (!addedDigits) return;
+
+        const selStart = input.selectionStart ?? input.value.length;
+        const selEnd = input.selectionEnd ?? input.value.length;
+        const selectedDigits = input.value.slice(selStart, selEnd).replace(/\D/g, '').length;
+        const currentDigits = input.value.replace(/\D/g, '').length;
+        if (currentDigits - selectedDigits + addedDigits > maxDigits) {
+          e.preventDefault();
+        }
+      },
+      [existingOnBeforeInput, maxDigits]
+    );
+
+    const handleChange = useCallback(
+      (e: ChangeEvent<HTMLInputElement>) => {
+        if (maxDigits) {
+          const el = e.target;
+          const raw = el.value;
+          const trimmed = raw.trimStart();
+          const withoutIntlPrefix = trimmed.startsWith('+91') ? trimmed.slice(3) : raw;
+          const digits = withoutIntlPrefix.replace(/\D/g, '');
+          if (digits.length > maxDigits || withoutIntlPrefix !== raw) {
+            const clamped = digits.slice(0, maxDigits);
+            el.value = clamped;
+            const pos = clamped.length;
+            el.setSelectionRange(pos, pos);
+          }
+        }
+        onChange?.(e);
+      },
+      [maxDigits, onChange]
+    );
+
+    return (
+      <TextField
+        inputRef={ref}
+        {...props}
+        onChange={handleChange}
+        inputProps={{
+          ...inputProps,
+          onBeforeInput: handleBeforeInput,
+        }}
+      />
+    );
+  }
+);

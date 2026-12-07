@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import Box from '@mui/material/Box';
@@ -32,7 +32,7 @@ import {
 } from '@/components/table';
 
 import { useCategoriesList } from '@/features/categories/api';
-import { ScopedAdminBanner } from '@/features/scoped-admin/ScopedAdminBanner';
+import { ScopedAdminBanner, useAdminScope } from '@/features/scoped-admin/ScopedAdminBanner';
 
 import { useProductsList, useSetProductStatus } from './api';
 import { BulkUploadDialog } from './BulkUploadDialog';
@@ -144,6 +144,17 @@ export const ProductsListPage = () => {
 
   const { data, isLoading, isError, error } = useProductsList(query);
   const { data: categories } = useCategoriesList();
+  const { isCategoryAdmin, branchCategories, branchCategoryIds, isScopeLoading } = useAdminScope();
+
+  // Drop a stale category filter if the admin's assigned category changed.
+  useEffect(() => {
+    if (!isCategoryAdmin || isScopeLoading || !filters.category) return;
+    if (!branchCategoryIds.includes(filters.category)) {
+      setParams({ category: null });
+    }
+  }, [isCategoryAdmin, isScopeLoading, filters.category, branchCategoryIds, setParams]);
+
+  const filterCategories = isCategoryAdmin ? branchCategories : (categories ?? []);
 
   const rows = data?.items ?? [];
   const total = data?.meta.total ?? 0;
@@ -264,7 +275,7 @@ export const ProductsListPage = () => {
 
         <AdminProductTableToolbar
           filters={filters}
-          categories={categories ?? []}
+          categories={filterCategories}
           onFilters={handleFilters}
         />
 

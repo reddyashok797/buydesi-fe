@@ -1,5 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import Box from '@mui/material/Box';
@@ -15,16 +13,11 @@ import { useAuth } from '@/lib/auth';
 import { Iconify } from '@/components/iconify';
 import { PageHeader } from '@/components/ui/PageHeader';
 
-import { useCategoriesList } from '@/features/categories/api';
 import { useProductsList } from '@/features/products/api';
 import { useReviewsList } from '@/features/reviews/api';
-import { ScopedAdminBanner } from '@/features/scoped-admin/ScopedAdminBanner';
+import { ScopedAdminBanner, useAdminScope } from '@/features/scoped-admin/ScopedAdminBanner';
 import { AnalyticsWidget } from '@/features/dashboard/AnalyticsWidget';
 import { NeedsAttentionCard, type AttentionItem } from '@/features/dashboard/NeedsAttentionCard';
-
-import type { SafeCategory } from '@/features/categories/types';
-import { api } from '@/lib/api';
-import type { SafeUser } from '@/types/api';
 
 // ----------------------------------------------------------------------
 
@@ -33,40 +26,11 @@ const PAGE_SIZE = 200;
 export const CategoryAdminDashboard = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
-  // The live set, read fresh rather than taken from the sign-in token: a
-  // category admin can hold several, and a reassignment used to leave the old
-  // name on this dashboard until they next signed in.
-  const me = useQuery({
-    queryKey: ['users', 'me'],
-    queryFn: () => api.get<SafeUser & { categories?: string[] }>('/users/me'),
-  });
-  const myCategoryIds = me.data?.categories ?? (user?.category ? [user.category] : []);
+  const {
+    assignedCategoryIds: myCategoryIds,
+    branchCategories: myBranch,
+  } = useAdminScope();
   const myCategoryId = myCategoryIds[0];
-
-  // Every branch I hold (each one plus its descendants), not just the first.
-  const cats = useCategoriesList();
-  const myBranch = useMemo<SafeCategory[]>(() => {
-    const list = cats.data ?? [];
-    if (myCategoryIds.length === 0) return [];
-    const byParent = new Map<string | null, SafeCategory[]>();
-    for (const c of list) {
-      const arr = byParent.get(c.parentId) ?? [];
-      arr.push(c);
-      byParent.set(c.parentId, arr);
-    }
-    const out: SafeCategory[] = [];
-    const seen = new Set<string>();
-    const queue = [...myCategoryIds];
-    while (queue.length) {
-      const id = queue.shift()!;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const self = list.find((c) => c.id === id);
-      if (self) out.push(self);
-      for (const child of byParent.get(id) ?? []) queue.push(child.id);
-    }
-    return out;
-  }, [cats.data, myCategoryIds]);
   const myCategory = myBranch[0];
   /** What to call this dashboard's scope: one category, or several. */
   const myCategoryLabel =
@@ -75,22 +39,23 @@ export const CategoryAdminDashboard = () => {
       : (myCategory?.name ?? 'your category');
 
   // A wide slice of products in my category — the backend already scopes a
-  // category admin to their own branch; `category=` pins it tighter.
+  // category admin to their own branch; `category=` pins it tighter when single.
+  const productCategoryParam = myCategoryIds.length === 1 ? myCategoryId : undefined;
   const pendingProducts = useProductsList({
     status: 'PENDING',
-    category: myCategoryId,
+    category: productCategoryParam,
     page: 1,
     limit: PAGE_SIZE,
   });
   const liveProducts = useProductsList({
     status: 'LIVE',
-    category: myCategoryId,
+    category: productCategoryParam,
     page: 1,
     limit: PAGE_SIZE,
   });
   const rejectedProducts = useProductsList({
     status: 'REJECTED',
-    category: myCategoryId,
+    category: productCategoryParam,
     page: 1,
     limit: 50,
   });

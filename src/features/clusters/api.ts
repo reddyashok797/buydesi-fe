@@ -152,6 +152,7 @@ export const useAssignAdmin = () => {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: clusterKeys.all });
       qc.invalidateQueries({ queryKey: ['users'] });
+      qc.invalidateQueries({ queryKey: ['users', 'me'] });
     },
   });
 };
