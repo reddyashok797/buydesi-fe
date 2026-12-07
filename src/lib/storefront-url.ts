@@ -7,9 +7,13 @@
  *
  * Set `VITE_STOREFRONT_URL` per environment; the default is the live site,
  * which is the safer thing to be wrong about.
+ *
+ * The live site is buydesi.net. The old buydesionline.com default was still
+ * showing up in the promoter's share link, so every affiliate was handing out
+ * a link on a domain the business had moved off.
  */
 export const STOREFRONT_URL =
-  import.meta.env.VITE_STOREFRONT_URL?.replace(/\/$/, '') ?? 'https://buydesionline.com';
+  import.meta.env.VITE_STOREFRONT_URL?.replace(/\/$/, '') ?? 'https://buydesi.net';
 
 /** Join a path onto the storefront origin. */
 export const storefrontLink = (path: string): string =>
