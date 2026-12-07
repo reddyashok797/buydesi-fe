@@ -28,6 +28,7 @@ import LoadingButton from '@mui/lab/LoadingButton';
 
 import { varAlpha } from '@/theme/styles';
 import { ApiError } from '@/types/api';
+import { useAuth } from '@/lib/auth';
 import { useDebounce } from '@/hooks/use-debounce';
 
 import { Label } from '@/components/label';
@@ -59,6 +60,7 @@ import type {
   SupportStatus,
   TicketsListQuery,
 } from '@/features/support/types';
+import { UserRole } from '@/types/api';
 
 // ----------------------------------------------------------------------
 
@@ -143,10 +145,24 @@ const EMPTY_FOR: Record<TicketView, { title: string; description: string }> = {
   },
 };
 
+/**
+ * Where this person's own tickets live.
+ *
+ * Sellers and promoters share this whole page, but the links out of it used to
+ * be the literal string `/seller/support/:id`. A promoter following one landed
+ * on a route gated to SELLER, so the router sent them to /forbidden — which is
+ * the 403 they saw straight after raising a ticket, and again every time they
+ * opened one from this list. The prefix follows the role instead.
+ */
+const ticketBaseFor = (role?: UserRole | null): string =>
+  role === UserRole.PROMOTER ? '/promoter/support' : '/seller/support';
+
 // ----------------------------------------------------------------------
 
 export const MyTicketsPage = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const ticketBase = ticketBaseFor(user?.role);
   const [searchParams, setSearchParams] = useSearchParams();
 
   const view = (searchParams.get('view') as TicketView | null) ?? 'open';
@@ -336,7 +352,7 @@ export const MyTicketsPage = () => {
                       key={t.id}
                       hover
                       sx={{ cursor: 'pointer' }}
-                      onClick={() => navigate(`/seller/support/${t.id}`)}
+                      onClick={() => navigate(`${ticketBase}/${t.id}`)}
                     >
                       <TableCell>
                         <ListItemText
@@ -430,7 +446,7 @@ export const MyTicketsPage = () => {
       <NewTicketDialog
         open={formOpen}
         onClose={() => setFormOpen(false)}
-        onRaised={(id) => navigate(`/seller/support/${id}`)}
+        onRaised={(id) => navigate(`${ticketBase}/${id}`)}
       />
     </>
   );
