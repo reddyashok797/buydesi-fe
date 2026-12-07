@@ -13,13 +13,50 @@ interface PresignedUploadUrl {
 }
 
 /**
+ * A PUT that reports how far it has got.
+ *
+ * `fetch` cannot say — it resolves once, at the end — so a progress bar over
+ * it is a lie that jumps 0 to 100. XHR still exposes upload events, which is
+ * the only way to show a phone photo crawling up a slow connection. Used only
+ * when a caller asks for progress; everything else stays on `fetch`.
+ */
+const putWithProgress = (
+  url: string,
+  headers: Record<string, string>,
+  file: File,
+  onProgress: (fraction: number) => void,
+): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url, true);
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(1);
+        resolve();
+      } else {
+        reject(new Error(`S3 upload failed (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new Error('S3 upload failed'));
+    xhr.onabort = () => reject(new Error('Upload cancelled'));
+    xhr.send(file);
+  });
+
+/**
  * Uploads a file to S3 using a presigned URL. Supports both the PUT-style
  * URL (no fields) and POST-style policy URL (with fields) shapes the
  * backend may return.
+ *
+ * `onProgress` is optional and reports a 0–1 fraction of the bytes sent.
  */
 export const uploadToPresignedUrl = async (
   presigned: PresignedUploadUrl,
   file: File,
+  onProgress?: (fraction: number) => void,
 ): Promise<string> => {
   const key = presigned.s3Key ?? presigned.key ?? '';
 
@@ -37,8 +74,12 @@ export const uploadToPresignedUrl = async (
     const headers = presigned.headers ?? {
       'Content-Type': file.type || 'application/octet-stream',
     };
-    const res = await fetch(presigned.url, { method: 'PUT', headers, body: file });
-    if (!res.ok) throw new Error(`S3 upload failed (${res.status})`);
+    if (onProgress) {
+      await putWithProgress(presigned.url, headers, file, onProgress);
+    } else {
+      const res = await fetch(presigned.url, { method: 'PUT', headers, body: file });
+      if (!res.ok) throw new Error(`S3 upload failed (${res.status})`);
+    }
   }
   return key;
 };

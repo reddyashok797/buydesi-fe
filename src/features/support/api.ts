@@ -167,6 +167,14 @@ export const useOverrideTicket = () => {
   });
 };
 
+/**
+ * One reply, text and files together.
+ *
+ * The files are already in S3 by the time this runs; what travels here is the
+ * keys plus the names the sender gave them, so the message and its
+ * attachments arrive as one thing. Before this they were two requests, which
+ * is why a reply's photos ended up in a shared pile rather than on the reply.
+ */
 export const usePostTicketMessage = () => {
   const qc = useQueryClient();
   return useMutation({
@@ -175,16 +183,24 @@ export const usePostTicketMessage = () => {
       body,
       internal,
       channel,
+      attachments,
     }: {
       id: string;
       body: string;
       internal: boolean;
       channel?: SupportMessageChannel;
+      attachments?: Array<{
+        s3Key: string;
+        fileName: string;
+        contentType: string;
+        sizeBytes?: number | null;
+      }>;
     }) =>
       api.post<SupportTicket>(`/support/tickets/${id}/messages`, {
         body,
         internal,
         channel,
+        ...(attachments?.length ? { attachments } : {}),
       }),
     onSuccess: (_, v) => invalidate(qc, v.id),
   });
@@ -238,12 +254,26 @@ export const useTicketAttachmentUploadUrl = () =>
       ),
   });
 
-/** Records an uploaded key against the ticket. S3 does not tell us; we do. */
+/**
+ * Records an uploaded key against the ticket's original request. S3 does not
+ * tell us the PUT happened; we do.
+ *
+ * The name goes with it — the key is a uuid, so without it the ticket shows
+ * "attachment.jpg" where the person had a file called "cracked-lid.jpg".
+ */
 export const useAppendTicketAttachment = () => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ ticketId, s3Key }: { ticketId: string; s3Key: string }) =>
-      api.post<SupportTicket>(`/support/tickets/${ticketId}/attachments`, { s3Key }),
+    mutationFn: ({
+      ticketId,
+      ...file
+    }: {
+      ticketId: string;
+      s3Key: string;
+      fileName?: string;
+      contentType?: string;
+      sizeBytes?: number;
+    }) => api.post<SupportTicket>(`/support/tickets/${ticketId}/attachments`, file),
     onSuccess: (_, v) => invalidate(qc, v.ticketId),
   });
 };

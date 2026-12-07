@@ -10,7 +10,13 @@ export type SupportCategory =
   | 'product_support'
   | 'other';
 
-export type SupportRaiserRole = 'BUYER' | 'SELLER';
+/**
+ * Promoters raise tickets too — the model has allowed it all along, and the
+ * API stamps the raiser's own role onto every message they send. Leaving
+ * PROMOTER out of these unions did not stop one arriving; it only meant the
+ * UI labelled a promoter "Buyer".
+ */
+export type SupportRaiserRole = 'BUYER' | 'SELLER' | 'PROMOTER';
 
 export type SupportStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'ESCALATED' | 'CLOSED';
 
@@ -36,17 +42,32 @@ export interface SupportTicketEvent {
   toLevel?: SupportEscalationLevel;
 }
 
-export type SupportMessageAuthorRole = 'BUYER' | 'SELLER' | 'STAFF';
+export type SupportMessageAuthorRole = 'BUYER' | 'SELLER' | 'PROMOTER' | 'STAFF';
 
 export type SupportMessageChannel = 'in_app' | 'email' | 'call';
 
+/**
+ * One file sent with a message.
+ *
+ * `s3Key` is the stored object — a uuid in a private bucket, never shown.
+ * `fileName` is what the sender called it, which is the name worth displaying.
+ */
+export interface SupportMessageAttachment {
+  s3Key: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number | null;
+}
+
 export interface SupportTicketMessage {
   _id?: string;
+  /** Empty when the message is files alone — a photo needs no caption. */
   body: string;
   authorId: string;
   authorRole: SupportMessageAuthorRole;
   internal: boolean;
   channel?: SupportMessageChannel;
+  attachments?: SupportMessageAttachment[];
   at: string;
 }
 
@@ -61,6 +82,8 @@ export interface SupportTicket {
   orderId: string | null;
   clusterId: string | null;
   attachments: string[];
+  /** Names for the files sent with the ticket's original request. */
+  attachmentFiles?: SupportMessageAttachment[];
   assignedTo: string | null;
   status: SupportStatus;
   escalationLevel: SupportEscalationLevel;

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import Box from '@mui/material/Box';
@@ -12,6 +12,7 @@ import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import Divider from '@mui/material/Divider';
 import Skeleton from '@mui/material/Skeleton';
+import Tooltip from '@mui/material/Tooltip';
 import MenuItem from '@mui/material/MenuItem';
 import Checkbox from '@mui/material/Checkbox';
 import TextField from '@mui/material/TextField';
@@ -47,7 +48,6 @@ import { useOrder } from '@/features/orders/api';
 import { useUser } from '@/features/users/api';
 import { readBoolean, useExposedSettingMap } from '@/features/platform-settings/exposed';
 
-import { toast } from '@/components/snackbar';
 import { SellerSupportAccessCard } from '@/features/support-access/SellerSupportAccessCard';
 import { SupportEnterAccountCard } from '@/features/support-access/SupportEnterAccountCard';
 
@@ -56,9 +56,17 @@ import {
   usePostTicketMessage,
   useScheduleReversePickup,
   useTicket,
+  useTicketAttachmentUploadUrl,
   useTicketAttachmentUrl,
 } from './api';
-import { TicketAttachmentUploader } from './TicketAttachmentUpload';
+import {
+  ComposerFileList,
+  MAX_ATTACHMENTS,
+  requestFiles,
+  screenFiles,
+  uploadForMessage,
+  type ComposerFile,
+} from './TicketAttachmentUpload';
 import {
   ClaimDialog,
   EscalateDialog,
@@ -72,7 +80,13 @@ import {
   STATUS_COLOR,
   STATUS_LABEL,
 } from './status-badge';
-import type { SupportMessageChannel, SupportTicket, SupportTicketMessage } from './types';
+import type {
+  SupportMessageAttachment,
+  SupportMessageAuthorRole,
+  SupportMessageChannel,
+  SupportTicket,
+  SupportTicketMessage,
+} from './types';
 
 // ----------------------------------------------------------------------
 
@@ -205,6 +219,12 @@ export const TicketDetailPage = () => {
   const isActive = ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED';
   const canRefund = Boolean(user && REFUND_ROLES.has(user.role));
   const canSchedulePickup = isActive && Boolean(ticket.orderId);
+  // Counted the way the gallery counts: the request's files plus every
+  // message's. The flat `attachments` list leaves out internal notes' files,
+  // which staff do see, so it was never the number on this tab.
+  const attachmentCount =
+    requestFiles(ticket).length +
+    (ticket.messages ?? []).reduce((n, m) => n + (m.attachments?.length ?? 0), 0);
 
   const applyOverride = async () => {
     if (ovrReason.trim().length < 3) {
@@ -392,7 +412,7 @@ export const TicketDetailPage = () => {
             label={`Conversation (${ticket.messages?.length ?? 0})`}
           />
           <Tab value="details" label="Details" />
-          <Tab value="attachments" label={`Attachments (${ticket.attachments.length})`} />
+          <Tab value="attachments" label={`Attachments (${attachmentCount})`} />
           <Tab value="history" label={`History (${ticket.history.length})`} />
         </Tabs>
 
@@ -485,49 +505,7 @@ export const TicketDetailPage = () => {
           </Grid>
         )}
 
-        {tab === 'attachments' && (
-          <CardContent>
-            <Stack spacing={3}>
-              {/* Evidence often turns up after the ticket is raised, so adding
-                  a file has to be possible here and not only at the start. */}
-              <TicketAttachmentUploader
-                ticketId={ticket.id}
-                existingCount={ticket.attachments.length}
-                // Failures are reported inline by the uploader itself, with
-                // the file name — this only needs to confirm the good news.
-                onDone={({ added }) => {
-                  if (added > 0) toast.success(`Attached ${added} file${added === 1 ? '' : 's'}`);
-                }}
-              />
-
-              {ticket.attachments.length === 0 ? (
-                <EmptyContent
-                  filled
-                  title="No attachments"
-                  description="Nothing has been uploaded against this ticket yet."
-                  sx={{ py: 6 }}
-                />
-              ) : (
-                <Box
-                  sx={{
-                    display: 'grid',
-                    gap: 2,
-                    gridTemplateColumns: {
-                      xs: '1fr',
-                      sm: 'repeat(2, minmax(0, 1fr))',
-                      md: 'repeat(3, minmax(0, 1fr))',
-                      lg: 'repeat(4, minmax(0, 1fr))',
-                    },
-                  }}
-                >
-                  {ticket.attachments.map((key, i) => (
-                    <AttachmentCard key={`${key}-${i}`} ticketId={ticket.id} s3Key={key} />
-                  ))}
-                </Box>
-              )}
-            </Stack>
-          </CardContent>
-        )}
+        {tab === 'attachments' && <AttachmentsTab ticket={ticket} />}
 
         {tab === 'history' && (
           <>
@@ -742,10 +720,16 @@ const ConversationCard = ({
   const internalAllowed = isStaff && readBoolean(settings, 'support.allowInternalNotes', true);
   const post = usePostTicketMessage();
 
+  const presign = useTicketAttachmentUploadUrl();
+  const fileInput = useRef<HTMLInputElement>(null);
+
   const [body, setBody] = useState('');
+  const [files, setFiles] = useState<ComposerFile[]>([]);
   const [internal, setInternal] = useState(false);
   const [channel, setChannel] = useState<SupportMessageChannel>('in_app');
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
   const messages = useMemo(
     () =>
@@ -759,21 +743,83 @@ const ConversationCard = ({
   // Internal notes never email the customer — force the in-app channel.
   const effectiveChannel: SupportMessageChannel = isInternal ? 'in_app' : channel;
 
+  const storedCount = ticket.attachments.length;
+  const slotsFull = storedCount + files.length >= MAX_ATTACHMENTS;
+  const nothingToSend = !body.trim() && files.length === 0;
+
+  const onPickFiles = (e: ChangeEvent<HTMLInputElement>) => {
+    const { accepted, problem } = screenFiles(e.target.files, storedCount + files.length);
+    e.target.value = '';
+    setNote(problem);
+    if (accepted.length) setFiles((prev) => [...prev, ...accepted]);
+  };
+
+  /**
+   * Text and files in one request.
+   *
+   * The files go to S3 first and their keys ride along with the message, so a
+   * reply and its photos arrive together rather than the photos landing in a
+   * shared pile. A file that fails stays in the box with the reason: pressing
+   * Send again retries it and leaves the ones that went up alone.
+   */
   const submit = async () => {
-    if (!body.trim()) return;
+    if (nothingToSend || sending) return;
     setError(null);
+    setNote(null);
+    setSending(true);
+
     try {
+      let uploaded: Awaited<ReturnType<typeof uploadForMessage>> = {
+        attachments: [],
+        failed: [],
+      };
+
+      if (files.length > 0) {
+        setFiles((prev) => prev.map((f) => ({ ...f, progress: 0, failed: false })));
+        uploaded = await uploadForMessage(
+          ticket.id,
+          files,
+          presign.mutateAsync,
+          (fileId, fraction) =>
+            setFiles((prev) =>
+              prev.map((f) => (f.id === fileId ? { ...f, progress: fraction } : f)),
+            ),
+        );
+
+        if (uploaded.failed.length > 0) {
+          // Keep only what failed, so Send is a retry of exactly those.
+          setFiles((prev) =>
+            prev
+              .filter((f) => uploaded.failed.includes(f.id))
+              .map((f) => ({ ...f, failed: true, progress: undefined })),
+          );
+          if (uploaded.attachments.length === 0 && !body.trim()) {
+            setError('Nothing uploaded. Check the connection and try again.');
+            return;
+          }
+        }
+      }
+
       await post.mutateAsync({
         id: ticket.id,
         body: body.trim(),
         internal: isInternal,
         channel: effectiveChannel,
+        attachments: uploaded.attachments,
       });
+
       setBody('');
       setInternal(false);
       setChannel('in_app');
+      if (uploaded.failed.length === 0) setFiles([]);
+      else
+        setNote(
+          `Sent. ${uploaded.failed.length} file${uploaded.failed.length > 1 ? 's' : ''} did not upload — press Send again to retry.`,
+        );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to post message');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -801,16 +847,20 @@ const ConversationCard = ({
 
       <CardContent>
         <Stack spacing={2}>
-          {messages.length === 0 ? (
+          {/* The original request opens the thread. Reading the complaint and
+              the replies as one conversation is the whole point; it used to
+              live on another tab. */}
+          <Stack spacing={2}>
+            <RequestBubble ticket={ticket} />
+            {messages.map((m, i) => (
+              <MessageBubble key={m._id ?? i} ticketId={ticket.id} message={m} />
+            ))}
+          </Stack>
+
+          {messages.length === 0 && (
             <Typography variant="body2" sx={{ color: 'text.disabled' }}>
-              No messages yet. Post a reply to start the thread.
+              No replies yet. Post one to start the thread.
             </Typography>
-          ) : (
-            <Stack spacing={2}>
-              {messages.map((m, i) => (
-                <MessageBubble key={m._id ?? i} message={m} />
-              ))}
-            </Stack>
           )}
 
           <Divider sx={{ borderStyle: 'dashed' }} />
@@ -844,6 +894,19 @@ const ConversationCard = ({
                     : undefined
                 }
               />
+
+              <ComposerFileList
+                files={files}
+                disabled={sending}
+                onRemove={(fileId) => setFiles((prev) => prev.filter((f) => f.id !== fileId))}
+              />
+
+              {isInternal && files.length > 0 && (
+                <Alert severity="warning" sx={{ typography: 'caption' }}>
+                  These files go on an internal note — the customer will not see
+                  them or be able to open them.
+                </Alert>
+              )}
 
               <Stack
                 direction="row"
@@ -887,10 +950,34 @@ const ConversationCard = ({
                   </TextField>
                 )}
 
+                <Tooltip
+                  arrow
+                  placement="top"
+                  title={
+                    slotsFull
+                      ? `All ${MAX_ATTACHMENTS} attachment slots used`
+                      : 'Attach a photo or PDF to this reply'
+                  }
+                >
+                  <Button
+                    color="inherit"
+                    variant="outlined"
+                    disabled={sending || slotsFull}
+                    onClick={() => fileInput.current?.click()}
+                    startIcon={<Iconify icon="solar:paperclip-bold" />}
+                  >
+                    Attach
+                  </Button>
+                </Tooltip>
+
+                <Box sx={{ typography: 'caption', color: 'text.disabled' }}>
+                  {storedCount + files.length} of {MAX_ATTACHMENTS}
+                </Box>
+
                 <LoadingButton
                   variant="contained"
-                  loading={post.isPending}
-                  disabled={!body.trim()}
+                  loading={sending || post.isPending}
+                  disabled={nothingToSend}
                   onClick={submit}
                   startIcon={<Iconify icon={sendIcon} />}
                   sx={{ ml: 'auto' }}
@@ -899,6 +986,21 @@ const ConversationCard = ({
                 </LoadingButton>
               </Stack>
 
+              <input
+                ref={fileInput}
+                type="file"
+                hidden
+                multiple
+                accept="image/*,application/pdf"
+                onChange={onPickFiles}
+                disabled={sending || slotsFull}
+              />
+
+              {note && (
+                <Alert severity="warning" onClose={() => setNote(null)}>
+                  {note}
+                </Alert>
+              )}
               {error && <Alert severity="error">{error}</Alert>}
             </Stack>
           ) : (
@@ -914,14 +1016,59 @@ const ConversationCard = ({
 
 // ----------------------------------------------------------------------
 
-const MessageBubble = ({ message }: { message: SupportTicketMessage }) => {
+/** What to call whoever wrote a message. */
+const ROLE_LABEL: Record<SupportMessageAuthorRole, string> = {
+  STAFF: 'Support',
+  SELLER: 'Seller',
+  PROMOTER: 'Promoter',
+  BUYER: 'Buyer',
+};
+
+/**
+ * The ticket's original request, read as the first message in the thread.
+ *
+ * It is not a message in the database — it is the ticket's own description and
+ * the files raised with it — but it is the first thing the customer said, and
+ * reading it anywhere other than the top of the conversation means scrolling
+ * between two tabs to follow one complaint.
+ */
+const RequestBubble = ({ ticket }: { ticket: SupportTicket }) => {
+  const files = useMemo(() => requestFiles(ticket), [ticket]);
+
+  return (
+    <Card variant="outlined" sx={{ p: 2, bgcolor: 'background.neutral' }}>
+      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+        <Label variant="soft">{ROLE_LABEL[ticket.raiserRole] ?? 'Customer'}</Label>
+        <Typography variant="subtitle2">
+          <UserName id={ticket.raisedBy} />
+        </Typography>
+        <Typography variant="caption" sx={{ color: 'text.disabled' }}>
+          · raised the ticket
+        </Typography>
+        <Typography variant="caption" sx={{ color: 'text.disabled', ml: 'auto' }}>
+          {fDateTime(ticket.createdAt)}
+        </Typography>
+      </Stack>
+
+      <Typography variant="body2" sx={{ mt: 1, whiteSpace: 'pre-wrap' }}>
+        {ticket.description}
+      </Typography>
+
+      <MessageFiles ticketId={ticket.id} files={files} />
+    </Card>
+  );
+};
+
+const MessageBubble = ({
+  ticketId,
+  message,
+}: {
+  ticketId: string;
+  message: SupportTicketMessage;
+}) => {
   const isStaff = message.authorRole === 'STAFF';
 
-  const authorLabel = isStaff
-    ? 'Support'
-    : message.authorRole === 'SELLER'
-      ? 'Seller'
-      : 'Buyer';
+  const authorLabel = ROLE_LABEL[message.authorRole] ?? 'Customer';
 
   return (
     <Card
@@ -953,6 +1100,12 @@ const MessageBubble = ({ message }: { message: SupportTicketMessage }) => {
           </Label>
         )}
 
+        {/* Who, by name. "Support said" is not enough when four people share
+            a queue and somebody has to be asked about a decision. */}
+        <Typography variant="subtitle2">
+          <UserName id={message.authorId} />
+        </Typography>
+
         {message.channel === 'email' && (
           <Label variant="soft" startIcon={<Iconify icon="solar:letter-bold" />}>
             Email
@@ -969,29 +1122,228 @@ const MessageBubble = ({ message }: { message: SupportTicketMessage }) => {
         </Typography>
       </Stack>
 
-      <Typography variant="body2" sx={{ mt: 1, whiteSpace: 'pre-wrap' }}>
-        {message.body}
-      </Typography>
+      {message.body && (
+        <Typography variant="body2" sx={{ mt: 1, whiteSpace: 'pre-wrap' }}>
+          {message.body}
+        </Typography>
+      )}
+
+      <MessageFiles ticketId={ticketId} files={message.attachments ?? []} />
     </Card>
   );
 };
 
 // ----------------------------------------------------------------------
 
+const isImageFile = (nameOrKey: string) => /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(nameOrKey);
+
+/** One image on a message, previewed where it was sent. */
+const InlineImage = ({
+  ticketId,
+  file,
+}: {
+  ticketId: string;
+  file: SupportMessageAttachment;
+}) => {
+  const { data, isLoading, isError } = useTicketAttachmentUrl(ticketId, file.s3Key);
+
+  if (isLoading) return <Skeleton variant="rounded" width={96} height={96} />;
+  if (isError || !data?.url) return <InlineFile ticketId={ticketId} file={file} />;
+
+  return (
+    <Tooltip title={file.fileName} arrow placement="top">
+      <Box
+        component="a"
+        href={data.url}
+        target="_blank"
+        rel="noreferrer"
+        sx={{
+          width: 96,
+          height: 96,
+          borderRadius: 1,
+          overflow: 'hidden',
+          display: 'block',
+          bgcolor: 'background.neutral',
+        }}
+      >
+        <Box
+          component="img"
+          src={data.url}
+          alt={file.fileName}
+          sx={{ width: 1, height: 1, objectFit: 'cover' }}
+        />
+      </Box>
+    </Tooltip>
+  );
+};
+
+/** A PDF or anything else: the sender's own name for it, view or download. */
+const InlineFile = ({
+  ticketId,
+  file,
+}: {
+  ticketId: string;
+  file: SupportMessageAttachment;
+}) => {
+  const { data, isLoading } = useTicketAttachmentUrl(ticketId, file.s3Key);
+
+  return (
+    <Stack
+      direction="row"
+      spacing={1}
+      alignItems="center"
+      sx={{ px: 1.25, py: 0.75, borderRadius: 1, bgcolor: 'background.paper' }}
+    >
+      <Iconify
+        width={20}
+        icon="solar:file-text-bold"
+        sx={{ flexShrink: 0, color: 'text.secondary' }}
+      />
+      <Box
+        sx={{
+          minWidth: 0,
+          flexGrow: 1,
+          typography: 'body2',
+          overflow: 'hidden',
+          whiteSpace: 'nowrap',
+          textOverflow: 'ellipsis',
+        }}
+      >
+        {file.fileName}
+      </Box>
+      {isLoading ? (
+        <Skeleton width={72} sx={{ flexShrink: 0 }} />
+      ) : (
+        data?.url && (
+          <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+            <Button size="small" color="inherit" href={data.url} target="_blank" rel="noreferrer">
+              View
+            </Button>
+            <Button size="small" color="inherit" href={data.url} download={file.fileName}>
+              Save
+            </Button>
+          </Stack>
+        )
+      )}
+    </Stack>
+  );
+};
+
+/**
+ * The files on one message, inside it.
+ *
+ * Images preview; a PDF gets its name with both a view and a download link,
+ * because "read it now" and "keep a copy" are different needs and the second
+ * one used to mean right-click.
+ */
+const MessageFiles = ({
+  ticketId,
+  files,
+}: {
+  ticketId: string;
+  files: SupportMessageAttachment[];
+}) => {
+  if (files.length === 0) return null;
+
+  const images = files.filter((f) => isImageFile(f.fileName || f.s3Key));
+  const others = files.filter((f) => !isImageFile(f.fileName || f.s3Key));
+
+  return (
+    <Stack spacing={1} sx={{ mt: 1.5 }}>
+      {images.length > 0 && (
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          {images.map((f) => (
+            <InlineImage key={f.s3Key} ticketId={ticketId} file={f} />
+          ))}
+        </Stack>
+      )}
+      {others.map((f) => (
+        <InlineFile key={f.s3Key} ticketId={ticketId} file={f} />
+      ))}
+    </Stack>
+  );
+};
+
+// ----------------------------------------------------------------------
+
+/**
+ * Every file on the ticket, with where it came from.
+ *
+ * The gallery's job is to answer "who sent this, and what were they saying at
+ * the time" — so each file is paired with its sender and the message it rode
+ * in on. The flat `attachments` list on the ticket cannot answer that, and it
+ * deliberately excludes internal notes' files; this walks the thread instead,
+ * which is also the only way staff see what is stapled to a note.
+ */
+interface GalleryItem {
+  file: SupportMessageAttachment;
+  authorId: string | null;
+  authorRole: SupportMessageAuthorRole;
+  at: string;
+  internal: boolean;
+  /** 1-based position in the thread; absent for the original request. */
+  reply?: number;
+  excerpt: string;
+}
+
+const excerptOf = (text: string): string =>
+  text.length > 90 ? `${text.slice(0, 90).trimEnd()}…` : text;
+
+const buildGallery = (ticket: SupportTicket): GalleryItem[] => {
+  const items: GalleryItem[] = requestFiles(ticket).map((file) => ({
+    file,
+    authorId: ticket.raisedBy,
+    authorRole: ticket.raiserRole as SupportMessageAuthorRole,
+    at: ticket.createdAt,
+    internal: false,
+    excerpt: excerptOf(ticket.description),
+  }));
+
+  const thread = [...(ticket.messages ?? [])].sort(
+    (a, b) => new Date(a.at).getTime() - new Date(b.at).getTime(),
+  );
+
+  thread.forEach((m, i) => {
+    for (const file of m.attachments ?? []) {
+      items.push({
+        file,
+        authorId: m.authorId,
+        authorRole: m.authorRole,
+        at: m.at,
+        internal: m.internal,
+        reply: i + 1,
+        excerpt: m.body ? excerptOf(m.body) : 'Sent without a note',
+      });
+    }
+  });
+
+  return items;
+};
+
 /**
  * One attachment, fetched through a signed URL. The stored value is an S3 key
  * in a private bucket, so it is never shown — the file name is what a person
  * recognises, and images preview inline.
  */
-const AttachmentCard = ({ ticketId, s3Key }: { ticketId: string; s3Key: string }) => {
-  const { data, isLoading, isError } = useTicketAttachmentUrl(ticketId, s3Key);
+const AttachmentCard = ({ ticketId, item }: { ticketId: string; item: GalleryItem }) => {
+  const { file } = item;
+  const { data, isLoading, isError } = useTicketAttachmentUrl(ticketId, file.s3Key);
 
   const url = data?.url;
-  const fileName = s3Key.split('/').pop() ?? s3Key;
-  const isImage = /\.(jpe?g|png|webp|gif)$/i.test(s3Key);
+  const image = isImageFile(file.fileName || file.s3Key);
 
   return (
-    <Card variant="outlined" sx={{ overflow: 'hidden' }}>
+    <Card
+      variant="outlined"
+      sx={{
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        ...(item.internal && {
+          borderColor: (theme) => alpha(theme.palette.warning.main, 0.32),
+        }),
+      }}
+    >
       <Box
         component="a"
         href={url}
@@ -1014,11 +1366,11 @@ const AttachmentCard = ({ ticketId, s3Key }: { ticketId: string; s3Key: string }
           <Skeleton variant="rectangular" width="100%" height="100%" />
         ) : isError ? (
           <Typography variant="caption">Preview unavailable</Typography>
-        ) : isImage && url ? (
+        ) : image && url ? (
           <Box
             component="img"
             src={url}
-            alt={fileName}
+            alt={file.fileName}
             sx={{ width: 1, height: 1, objectFit: 'cover' }}
           />
         ) : (
@@ -1026,30 +1378,105 @@ const AttachmentCard = ({ ticketId, s3Key }: { ticketId: string; s3Key: string }
         )}
       </Box>
 
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
-        justifyContent="space-between"
-        sx={{ px: 2, py: 1.5 }}
-      >
-        <Typography variant="caption" noWrap sx={{ minWidth: 0 }}>
-          {fileName}
+      <Stack spacing={0.75} sx={{ px: 2, py: 1.5, flexGrow: 1 }}>
+        <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+          <Tooltip title={file.fileName} arrow placement="top">
+            <Typography variant="subtitle2" noWrap sx={{ minWidth: 0 }}>
+              {file.fileName}
+            </Typography>
+          </Tooltip>
+          {item.internal && (
+            <Label variant="soft" color="warning" sx={{ flexShrink: 0 }}>
+              Internal
+            </Label>
+          )}
+        </Stack>
+
+        {/* Who sent it, and what they were saying when they did. A gallery of
+            anonymous thumbnails cannot be acted on. */}
+        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+          <UserName id={item.authorId} /> ({ROLE_LABEL[item.authorRole] ?? 'Customer'}) ·{' '}
+          {fDateTime(item.at)}
         </Typography>
-        {url && (
-          <Button
-            size="small"
-            color="inherit"
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            endIcon={<Iconify icon="eva:external-link-fill" width={14} sx={{ ml: -0.5 }} />}
-          >
-            Open
-          </Button>
-        )}
+
+        <Typography variant="caption" sx={{ color: 'text.disabled' }}>
+          {item.reply ? `Reply ${item.reply}` : 'Original request'} — “{item.excerpt}”
+        </Typography>
+
+        <Stack direction="row" spacing={0.5} sx={{ mt: 'auto', pt: 0.5 }}>
+          {url && (
+            <>
+              <Button
+                size="small"
+                color="inherit"
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                endIcon={<Iconify icon="eva:external-link-fill" width={14} sx={{ ml: -0.5 }} />}
+              >
+                Open
+              </Button>
+              <Button size="small" color="inherit" href={url} download={file.fileName}>
+                Save
+              </Button>
+            </>
+          )}
+        </Stack>
       </Stack>
     </Card>
+  );
+};
+
+/**
+ * Every file on the ticket in one place, each with its sender and the message
+ * it came in on.
+ *
+ * Files are added in the reply box now, alongside the text they belong to —
+ * this tab is the consolidated view, not a second upload path. Having both was
+ * how a photo ended up attached to the ticket with nothing saying why.
+ */
+const AttachmentsTab = ({ ticket }: { ticket: SupportTicket }) => {
+  const items = useMemo(() => buildGallery(ticket), [ticket]);
+
+  return (
+    <CardContent>
+      {items.length === 0 ? (
+        <EmptyContent
+          filled
+          title="No attachments"
+          description="Nothing has been sent on this ticket yet. Attach a file to a reply in the Conversation tab."
+          sx={{ py: 6 }}
+        />
+      ) : (
+        <Stack spacing={2}>
+          <Typography variant="caption" sx={{ color: 'text.disabled' }}>
+            {items.length} file{items.length === 1 ? '' : 's'} · attach new ones to a reply in the
+            Conversation tab
+          </Typography>
+
+          <Box
+            sx={{
+              display: 'grid',
+              gap: 2,
+              gridTemplateColumns: {
+                xs: '1fr',
+                sm: 'repeat(2, minmax(0, 1fr))',
+                md: 'repeat(3, minmax(0, 1fr))',
+                lg: 'repeat(4, minmax(0, 1fr))',
+              },
+            }}
+          >
+            {items.map((item, i) => (
+              <AttachmentCard
+                key={`${item.file.s3Key}-${i}`}
+                ticketId={ticket.id}
+                item={item}
+              />
+            ))}
+          </Box>
+        </Stack>
+      )}
+    </CardContent>
   );
 };
 
