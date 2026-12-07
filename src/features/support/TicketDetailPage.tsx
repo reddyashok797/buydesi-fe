@@ -52,6 +52,8 @@ import { SellerSupportAccessCard } from '@/features/support-access/SellerSupport
 import { SupportEnterAccountCard } from '@/features/support-access/SupportEnterAccountCard';
 
 import {
+  resolveTicketAssigneeId,
+  useClaimTicket,
   useOverrideTicket,
   usePostTicketMessage,
   useScheduleReversePickup,
@@ -215,7 +217,9 @@ export const TicketDetailPage = () => {
 
   const ticket = data.ticket;
   const isStaff = user ? ADMIN_ROLES.has(user.role) : false;
+  const effectiveAssigneeId = resolveTicketAssigneeId(ticket);
   const isAssignedToMe = Boolean(user && ticket.assignedTo === user.id);
+  const isAssignedOrHandledByMe = Boolean(user && effectiveAssigneeId === user.id);
   const isActive = ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED';
   const canRefund = Boolean(user && REFUND_ROLES.has(user.role));
   const canSchedulePickup = isActive && Boolean(ticket.orderId);
@@ -294,10 +298,16 @@ export const TicketDetailPage = () => {
                   {LEVEL_LABEL[ticket.escalationLevel]}
                 </Label>
                 <Label variant="soft">{CATEGORY_LABEL[ticket.category] ?? ticket.category}</Label>
-                {isAssignedToMe && (
+                {isAssignedOrHandledByMe ? (
                   <Label variant="soft" color="info">
                     Assigned to me
                   </Label>
+                ) : (
+                  effectiveAssigneeId && (
+                    <Label variant="soft" color="info">
+                      Assigned to <UserName id={effectiveAssigneeId} />
+                    </Label>
+                  )
                 )}
                 {data.sla.responseBreached && (
                   <Label variant="filled" color="error">
@@ -719,6 +729,7 @@ const ConversationCard = ({
   const { map: settings } = useExposedSettingMap(isStaff);
   const internalAllowed = isStaff && readBoolean(settings, 'support.allowInternalNotes', true);
   const post = usePostTicketMessage();
+  const claim = useClaimTicket();
 
   const presign = useTicketAttachmentUploadUrl();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -807,6 +818,16 @@ const ConversationCard = ({
         channel: effectiveChannel,
         attachments: uploaded.attachments,
       });
+
+      // Replying to an unclaimed ticket means the responder is handling it —
+      // auto-claim it on the backend so the queue reflects the assignment.
+      if (isStaff && !ticket.assignedTo && !isInternal) {
+        try {
+          await claim.mutateAsync({ id: ticket.id });
+        } catch {
+          // Reply already succeeded; ignore if claiming is restricted at this tier/status.
+        }
+      }
 
       setBody('');
       setInternal(false);
@@ -976,7 +997,7 @@ const ConversationCard = ({
 
                 <LoadingButton
                   variant="contained"
-                  loading={sending || post.isPending}
+                  loading={sending || post.isPending || claim.isPending}
                   disabled={nothingToSend}
                   onClick={submit}
                   startIcon={<Iconify icon={sendIcon} />}
