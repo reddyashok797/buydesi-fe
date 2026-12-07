@@ -22,6 +22,7 @@ import { AuthSplitLayout } from '@/layouts/auth-split';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { validateMobile } from '@/lib/validation';
+import { PincodeReachabilityNote } from '@/features/seller/onboarding/PincodeReachability';
 import { ApiError, UserRole } from '@/types/api';
 
 const LANG_OPTIONS = [
@@ -247,6 +248,11 @@ export const SellerRegisterPage = () => {
               required
               InputLabelProps={{ shrink: true }}
             />
+            {/* Both carriers, checked here rather than discovered later.
+                Someone who signs up, onboards and lists produce only to find
+                nobody will collect it has wasted real work — and the answer
+                was free to look up on the first screen. */}
+            <PincodeReachabilityNote pincode={pincode} />
             <TextField
               fullWidth
               type="email"

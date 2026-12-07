@@ -17,6 +17,7 @@ import Typography from '@mui/material/Typography';
 import Alert from '@mui/material/Alert';
 import Checkbox from '@mui/material/Checkbox';
 import FormControlLabel from '@mui/material/FormControlLabel';
+import Autocomplete from '@mui/material/Autocomplete';
 import MenuItem from '@mui/material/MenuItem';
 import Stepper from '@mui/material/Stepper';
 import Step from '@mui/material/Step';
@@ -25,13 +26,14 @@ import TextField from '@mui/material/TextField';
 import { CategoryPicker } from '@/components/pickers/CategoryPicker';
 import { Iconify } from '@/components/iconify';
 import { SellerAgreementDialog } from './SellerAgreementDialog';
+import { PincodeReachabilityNote } from './PincodeReachability';
+import { useClusterPinCodes, useServiceableLocations } from './locations';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Label } from '@/components/ui/Label';
 import { useAuth } from '@/lib/auth';
 import { uploadToPresignedUrl } from '@/lib/s3-upload';
-import { INDIA_STATES, districtsForState } from '@/utils/india-geo';
 import { ApiError } from '@/types/api';
 import {
   useKycUploadUrl,
@@ -202,6 +204,28 @@ export const SellerOnboardingPage = () => {
 
   const set = <K extends keyof WizardForm>(key: K, value: WizardForm[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
+
+  /**
+   * The three address fields come from the platform's own clusters, not a list
+   * of every state in India. The cluster a seller belongs to is looked up from
+   * their pincode, so a pincode that does not belong to the district they
+   * picked quietly filed them under another cluster entirely.
+   */
+  const locations = useServiceableLocations();
+  const stateOptions = useMemo(
+    () => (locations.data?.states ?? []).map((s) => s.state),
+    [locations.data],
+  );
+  const districtOptions = useMemo(
+    () =>
+      (locations.data?.states ?? []).find((s) => s.state === form.state)?.districts ?? [],
+    [locations.data, form.state],
+  );
+  const pincodes = useClusterPinCodes(form.state || undefined, form.city || undefined);
+  const pincodeOptions = useMemo(
+    () => (pincodes.data?.items ?? []).map((p) => p.pincode),
+    [pincodes.data],
+  );
 
   const uploadDoc = async (slot: KycDocType, e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
@@ -544,42 +568,78 @@ export const SellerOnboardingPage = () => {
                     onChange={(e) => {
                       set('state', e.target.value);
                       set('city', '');
+                      // The pincode belonged to the old district. Keeping it
+                      // is how a profile ended up mapped to another cluster.
+                      set('pincode', '');
                     }}
                     InputLabelProps={{ shrink: true }}
+                    helperText={
+                      locations.isLoading
+                        ? 'Loading…'
+                        : 'Only states we operate in are listed'
+                    }
                   >
                     <MenuItem value="">Select…</MenuItem>
-                    {INDIA_STATES.map((s) => (
+                    {stateOptions.map((s) => (
                       <MenuItem key={s} value={s}>
                         {s}
                       </MenuItem>
                     ))}
                   </TextField>
                   <TextField
+                    select
                     fullWidth
-                    label="City / District"
+                    label="District"
                     required
                     value={form.city}
-                    onChange={(e) => set('city', e.target.value)}
+                    onChange={(e) => {
+                      set('city', e.target.value);
+                      set('pincode', '');
+                    }}
                     disabled={!form.state}
-                    placeholder={form.state ? 'Pick or type…' : 'Select a state first'}
                     InputLabelProps={{ shrink: true }}
-                    inputProps={{ list: 'ob-city-list' }}
-                  />
-                  <datalist id="ob-city-list">
-                    {districtsForState(form.state).map((d) => (
-                      <option key={d} value={d} />
+                    helperText={form.state ? undefined : 'Select a state first'}
+                  >
+                    <MenuItem value="">Select…</MenuItem>
+                    {districtOptions.map((d) => (
+                      <MenuItem key={d} value={d}>
+                        {d}
+                      </MenuItem>
                     ))}
-                  </datalist>
-                  <TextField
-                    fullWidth
-                    label="Pincode"
-                    required
-                    value={form.pincode}
-                    onChange={(e) => set('pincode', e.target.value)}
-                    InputLabelProps={{ shrink: true }}
-                    inputProps={{ maxLength: 6 }}
+                  </TextField>
+                  {/* A searchable list rather than a free-text box. The
+                      cluster is resolved from this number, so a pincode from
+                      another district silently mapped the seller to another
+                      cluster's admin, queue and pickup hub. */}
+                  <Autocomplete
+                    options={pincodeOptions}
+                    value={form.pincode || null}
+                    onChange={(_e, value) => set('pincode', value ?? '')}
+                    disabled={!form.city || pincodes.isLoading}
+                    noOptionsText={
+                      pincodes.isLoading ? 'Loading…' : 'No pincode here yet'
+                    }
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        fullWidth
+                        required
+                        label="Pincode"
+                        InputLabelProps={{ shrink: true }}
+                        helperText={
+                          !form.city
+                            ? 'Select a district first'
+                            : pincodeOptions.length > 0
+                              ? `${pincodeOptions.length} pincode${pincodeOptions.length === 1 ? '' : 's'} in ${form.city}`
+                              : 'No cluster covers this district yet'
+                        }
+                      />
+                    )}
                   />
                 </div>
+
+                {/* Both carriers, checked before the seller commits. */}
+                <PincodeReachabilityNote pincode={form.pincode} />
               </>
             )}
 
