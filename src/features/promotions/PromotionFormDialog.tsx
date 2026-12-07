@@ -112,6 +112,14 @@ export const PromotionFormDialog = ({ open, onClose, defaultType, editing }: Pro
 
   // Featured
   const [productIds, setProductIds] = useState<string[]>([]);
+  /**
+   * Which listings a product-scoped coupon covers.
+   *
+   * Kept apart from the Featured picker's `productIds` on purpose: the two
+   * mean different things and switching the promotion type should not carry a
+   * selection across.
+   */
+  const [scopeProductIds, setScopeProductIds] = useState<string[]>([]);
   const [storefrontUserIds, setStorefrontUserIds] = useState<string[]>([]);
   const [slotPosition, setSlotPosition] = useState('0');
 
@@ -146,6 +154,7 @@ export const PromotionFormDialog = ({ open, onClose, defaultType, editing }: Pro
       setMaxUses(String(editing.coupon?.maxUses ?? 0));
 
       setProductIds(editing.featured?.productIds ?? []);
+      setScopeProductIds(editing.productIds ?? []);
       setStorefrontUserIds(editing.featured?.storefrontUserIds ?? []);
       setSlotPosition(String(editing.featured?.slotPosition ?? 0));
       return;
@@ -212,6 +221,14 @@ export const PromotionFormDialog = ({ open, onClose, defaultType, editing }: Pro
           minOrderInr: Number(minOrderInr) || 0,
           maxUses: Number(maxUses) || 0,
         };
+        // The line-up can change while the code stays in people's hands — a
+        // listing sells out, a new one joins the offer.
+        if (scope === 'product') {
+          if (scopeProductIds.length === 0) {
+            throw new Error('A product code needs at least one product — switch it off to stop it');
+          }
+          patch.productIds = scopeProductIds;
+        }
         break;
       }
       case 'featured':
@@ -260,6 +277,9 @@ export const PromotionFormDialog = ({ open, onClose, defaultType, editing }: Pro
       endsAt: toIso(endsAt),
       ...(scope === 'cluster' && clusterId ? { clusterId } : {}),
       ...(scope === 'category' && categoryId ? { categoryId } : {}),
+      ...(scope === 'product' && scopeProductIds.length > 0
+        ? { productIds: scopeProductIds }
+        : {}),
     };
 
     let payload: Record<string, unknown>;
@@ -290,6 +310,9 @@ export const PromotionFormDialog = ({ open, onClose, defaultType, editing }: Pro
           const dv = Number(discountValue);
           if (!Number.isFinite(dv) || dv <= 0) throw new Error('Discount value must be positive');
           if (discountType === 'percent' && dv > 100) throw new Error('Percent must be ≤ 100');
+          if (scope === 'product' && scopeProductIds.length === 0) {
+            throw new Error('Pick at least one product for a product-specific code');
+          }
           payload = {
             ...base,
             coupon: {
@@ -407,6 +430,9 @@ export const PromotionFormDialog = ({ open, onClose, defaultType, editing }: Pro
             {canPlatform && <MenuItem value="platform">Platform-wide</MenuItem>}
             <MenuItem value="cluster">Cluster</MenuItem>
             <MenuItem value="category">Category</MenuItem>
+            {/* Only a coupon has line-level behaviour to narrow; a banner or a
+                featured slot scoped to one listing would mean nothing. */}
+            {type === 'coupon' && <MenuItem value="product">Specific products</MenuItem>}
           </TextField>
           {scope === 'cluster' && (
             <ClusterPicker
@@ -427,6 +453,18 @@ export const PromotionFormDialog = ({ open, onClose, defaultType, editing }: Pro
               onChange={(id) => setCategoryId(id ?? '')}
               placeholder="Pick a category…"
             />
+          )}
+          {scope === 'product' && (
+            <Box sx={{ gridColumn: { sm: 'span 2' } }}>
+              <ProductPicker
+                multi
+                status="LIVE"
+                label="Products this code is for"
+                values={scopeProductIds}
+                onChange={setScopeProductIds}
+                placeholder="Pick the listings on offer…"
+              />
+            </Box>
           )}
         </Box>
 

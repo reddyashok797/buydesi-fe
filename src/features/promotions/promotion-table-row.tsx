@@ -44,6 +44,7 @@ const SCOPE_LABEL: Record<PromotionScope, string> = {
   platform: 'Everywhere',
   cluster: 'One cluster',
   category: 'One category',
+  product: 'Specific products',
 };
 
 /**

@@ -66,6 +66,7 @@ const SCOPE_OPTIONS: Array<{ value: '' | PromotionScope; label: string }> = [
   { value: 'platform', label: 'Everywhere' },
   { value: 'cluster', label: 'One cluster' },
   { value: 'category', label: 'One category' },
+  { value: 'product', label: 'Specific products' },
 ];
 
 const STATUS_OPTIONS = [

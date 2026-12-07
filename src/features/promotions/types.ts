@@ -1,7 +1,15 @@
 // Mirrors backend `src/modules/promotions/promotions.types.ts`.
 
 export type PromotionType = 'banner' | 'coupon' | 'featured';
-export type PromotionScope = 'platform' | 'cluster' | 'category';
+/**
+ * How wide a promotion reaches.
+ *
+ * `platform` and `cluster` qualify the shopper, so the whole basket is in
+ * scope. `category` and `product` qualify the goods and discount only their
+ * own lines — `product` being the narrowest, for an offer on one listing
+ * rather than its whole category.
+ */
+export type PromotionScope = 'platform' | 'cluster' | 'category' | 'product';
 export type DiscountType = 'percent' | 'flat';
 
 export type BannerPlacement = 'hero' | 'promo';
@@ -42,6 +50,8 @@ export interface Promotion {
   scope: PromotionScope;
   clusterId: string | null;
   categoryId: string | null;
+  /** The listings a product-scoped coupon covers. Empty for every other scope. */
+  productIds: string[];
   startsAt: string;
   endsAt: string;
   active: boolean;
